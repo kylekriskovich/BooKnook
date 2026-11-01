@@ -1467,11 +1467,17 @@ def _entry(conn):
     return models.add_tbr_entry(conn, user.id, book.id)
 
 
+def _finish(conn, entry, finished_at="2026-01-02T00:00:00Z"):
+    models.set_tbr_entry_status(conn, entry.id, "finished", finished_at)
+
+
 def test_get_or_fetch_reading_sessions_uses_cache_without_calling_grimmory_when_finished(conn, monkeypatch):
     entry = _entry(conn)
+    _finish(conn, entry)
     models.add_cached_reading_sessions(
         conn, entry.id, "EBOOK", [{"id": 1, "startTime": "2026-01-01T00:00:00Z"}]
     )
+    models.mark_session_cache_final(conn, entry.id, "EBOOK")
 
     def _boom(*a, **k):
         raise AssertionError("must not call Grimmory when the cache is already warm")
@@ -1487,6 +1493,7 @@ def test_get_or_fetch_reading_sessions_uses_cache_without_calling_grimmory_when_
 
 def test_get_or_fetch_reading_sessions_backfills_once_when_finished_but_cache_empty(conn, monkeypatch):
     entry = _entry(conn)
+    _finish(conn, entry)
     fake_client = PaginatedFakeClient([[{"id": 1, "startTime": "2026-01-01T00:00:00Z"}]])
     monkeypatch.setattr(library_check.httpx, "Client", lambda *a, **k: fake_client)
 
@@ -1505,6 +1512,76 @@ def test_get_or_fetch_reading_sessions_backfills_once_when_finished_but_cache_em
         conn, entry.id, "finished", "EBOOK", "https://grimmory.example.com", "token", 42
     )
     assert len(again) == 1
+
+
+def test_get_or_fetch_reading_sessions_refetches_partial_cache_from_before_finish(conn, monkeypatch):
+    # Regression: a cache filled mid-read used to be trusted forever once the entry finished,
+    # dropping every later session (Network Effect stuck at 31%).
+    entry = _entry(conn)
+    models.add_cached_reading_sessions(
+        conn, entry.id, "EBOOK", [{"id": 1, "startTime": "2026-01-01T00:00:00Z"}]
+    )
+    _finish(conn, entry)
+    monkeypatch.setattr(
+        library_check, "fetch_reading_sessions_for_book",
+        lambda *a, **k: [
+            {"id": 1, "startTime": "2026-01-01T00:00:00Z"},
+            {"id": 2, "startTime": "2026-01-02T00:00:00Z"},
+        ],
+    )
+
+    library_check.get_or_fetch_reading_sessions(
+        conn, entry.id, "finished", "EBOOK", "https://grimmory.example.com", "token", 42
+    )
+
+    assert len(models.list_cached_reading_sessions(conn, entry.id, "EBOOK")) == 2
+    assert models.is_session_cache_final(conn, entry.id, "EBOOK")
+
+
+def test_get_or_fetch_reading_sessions_keeps_fetching_until_finish_settles(conn, monkeypatch):
+    entry = _entry(conn)
+    _finish(conn, entry, dt.datetime.now(dt.timezone.utc).isoformat())
+    calls = []
+    monkeypatch.setattr(
+        library_check, "fetch_reading_sessions_for_book",
+        lambda *a, **k: calls.append(1) or [{"id": 1, "startTime": "2026-01-01T00:00:00Z"}],
+    )
+
+    for _ in range(2):
+        library_check.get_or_fetch_reading_sessions(
+            conn, entry.id, "finished", "EBOOK", "https://grimmory.example.com", "token", 42
+        )
+
+    assert len(calls) == 2
+    assert not models.is_session_cache_final(conn, entry.id, "EBOOK")
+
+
+def test_get_or_fetch_reading_sessions_refetches_after_finish_date_changes(conn, monkeypatch):
+    # A re-read (or edited finish date) invalidates the earlier final marker.
+    entry = _entry(conn)
+    _finish(conn, entry)
+    models.mark_session_cache_final(conn, entry.id, "EBOOK")
+    _finish(conn, entry, "2026-03-01T00:00:00Z")
+    calls = []
+    monkeypatch.setattr(
+        library_check, "fetch_reading_sessions_for_book", lambda *a, **k: calls.append(1) or []
+    )
+
+    library_check.get_or_fetch_reading_sessions(
+        conn, entry.id, "finished", "EBOOK", "https://grimmory.example.com", "token", 42
+    )
+
+    assert len(calls) == 1
+    assert models.is_session_cache_final(conn, entry.id, "EBOOK")
+
+
+def test_get_or_fetch_reading_sessions_final_marker_is_per_book_type(conn, monkeypatch):
+    entry = _entry(conn)
+    _finish(conn, entry)
+    models.mark_session_cache_final(conn, entry.id, "EBOOK")
+
+    assert models.is_session_cache_final(conn, entry.id, "EBOOK")
+    assert not models.is_session_cache_final(conn, entry.id, "AUDIOBOOK")
 
 
 def test_get_or_fetch_reading_sessions_always_live_fetches_and_upserts_when_reading(conn, monkeypatch):

@@ -4,7 +4,7 @@
 hitting the network.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -1508,7 +1508,8 @@ def test_api_stats_refetches_sessions_after_ttl_expires(client, monkeypatch):
     models.set_book_grimmory_id(conn, book.id, 42)
     entry = models.add_tbr_entry(conn, user.id, book.id)
     year = date.today().year
-    models.set_tbr_entry_status(conn, entry.id, "finished", f"{year}-06-01T00:00:00+00:00")
+    # Finished just now, so the session cache isn't locked final and only the TTL is under test.
+    models.set_tbr_entry_status(conn, entry.id, "finished", datetime.now(timezone.utc).isoformat())
     models.set_grimmory_refresh_token(conn, user.id, "stored-refresh")
     conn.close()
 

@@ -228,6 +228,15 @@ CREATE TABLE IF NOT EXISTS cached_reading_sessions (
     deleted_at TEXT,
     UNIQUE(entry_id, grimmory_session_id, book_type)
 );
+
+-- Marks an entry's cached sessions (per book_type) as complete for the finish recorded in
+-- finished_at - a re-read or edited finish date no longer matches, so it re-fetches once.
+CREATE TABLE IF NOT EXISTS final_session_caches (
+    entry_id INTEGER NOT NULL REFERENCES tbr_entries(id) ON DELETE CASCADE,
+    book_type TEXT NOT NULL,
+    finished_at TEXT,
+    PRIMARY KEY (entry_id, book_type)
+);
 """
 
 def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
@@ -1086,6 +1095,42 @@ def soft_delete_cached_reading_session(
         WHERE entry_id = ? AND grimmory_session_id = ? AND book_type = ?
         """,
         (entry_id, grimmory_session_id, book_type),
+    )
+    db_connection.commit()
+
+
+# Function Name: is_session_cache_final
+# Description: Whether an entry's cached sessions for one book_type are complete for its current finish.
+# Parameters:
+# - db_connection: Database connection.
+# - entry_id (int): Local TBR entry id.
+# - book_type (str): "EBOOK" or "AUDIOBOOK".
+# Returns: True if marked final for the entry's current finished_at (bool)
+def is_session_cache_final(db_connection: sqlite3.Connection, entry_id: int, book_type: str) -> bool:
+    row = db_connection.execute(
+        """
+        SELECT 1 FROM final_session_caches f JOIN tbr_entries e ON e.id = f.entry_id
+        WHERE f.entry_id = ? AND f.book_type = ? AND f.finished_at IS e.finished_at
+        """,
+        (entry_id, book_type),
+    ).fetchone()
+    return row is not None
+
+
+# Function Name: mark_session_cache_final
+# Description: Records an entry's cached sessions for one book_type as complete for its current finished_at.
+# Parameters:
+# - db_connection: Database connection.
+# - entry_id (int): Local TBR entry id.
+# - book_type (str): "EBOOK" or "AUDIOBOOK".
+# Returns: None
+def mark_session_cache_final(db_connection: sqlite3.Connection, entry_id: int, book_type: str) -> None:
+    db_connection.execute(
+        """
+        INSERT OR REPLACE INTO final_session_caches (entry_id, book_type, finished_at)
+        SELECT id, ?, finished_at FROM tbr_entries WHERE id = ?
+        """,
+        (book_type, entry_id),
     )
     db_connection.commit()
 

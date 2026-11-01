@@ -28,6 +28,9 @@ services:
       # app/dates.py:DEFAULT_ZONE) — resolved once at process start, so a plain container restart
       # won't pick up a change to this, only a recreate (docker compose up -d).
       - TBR_TIMEZONE=${TBR_TIMEZONE:-UTC}
+      # "test" on a non-production instance disables the background Grimmory sync loop (see
+      # .env.example) so it can't clobber real reading-status data.
+      - TBR_ENVIRONMENT=${TBR_ENVIRONMENT:-live}
     volumes:
       - booknook-data:/data
 
