@@ -670,23 +670,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/admin/settings/grimmory-admin": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Api Admin Settings Save Grimmory Admin */
-        post: operations["api_admin_settings_save_grimmory_admin_api_admin_settings_grimmory_admin_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -740,8 +723,9 @@ export interface components {
         };
         /** AdminSettingsOut */
         AdminSettingsOut: {
-            library_settings?: components["schemas"]["LibrarySettingsOut"] | null;
-            grimmory_admin_settings?: components["schemas"]["GrimmoryAdminSettingsOut"] | null;
+            service_account?: components["schemas"]["ServiceAccountOut"] | null;
+            /** Sync Interval Minutes */
+            sync_interval_minutes: number;
             /** Hardcover Api Key Set */
             hardcover_api_key_set: boolean;
             /** Default Sync Interval Minutes */
@@ -900,26 +884,6 @@ export interface components {
             /** Target Count */
             target_count: number;
         };
-        /** GrimmoryAdminSettingsIn */
-        GrimmoryAdminSettingsIn: {
-            /**
-             * Username
-             * @default
-             */
-            username: string;
-            /**
-             * Password
-             * @default
-             */
-            password: string;
-        };
-        /** GrimmoryAdminSettingsOut */
-        GrimmoryAdminSettingsOut: {
-            /** Username */
-            username?: string | null;
-            /** Password Set */
-            password_set: boolean;
-        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -937,33 +901,6 @@ export interface components {
         HomeOut: {
             /** Shelves */
             shelves: components["schemas"]["ShelfOut"][];
-        };
-        /** LibrarySettingsIn */
-        LibrarySettingsIn: {
-            /**
-             * Username
-             * @default
-             */
-            username: string;
-            /**
-             * Password
-             * @default
-             */
-            password: string;
-            /**
-             * Sync Interval Minutes
-             * @default 60
-             */
-            sync_interval_minutes: number;
-        };
-        /** LibrarySettingsOut */
-        LibrarySettingsOut: {
-            /** Username */
-            username?: string | null;
-            /** Password Set */
-            password_set: boolean;
-            /** Sync Interval Minutes */
-            sync_interval_minutes: number;
         };
         /** LoginIn */
         LoginIn: {
@@ -1062,6 +999,31 @@ export interface components {
             published_date?: string | null;
             /** Grimmory Id */
             grimmory_id?: number | null;
+        };
+        /** ServiceAccountIn */
+        ServiceAccountIn: {
+            /**
+             * Username
+             * @default
+             */
+            username: string;
+            /**
+             * Password
+             * @default
+             */
+            password: string;
+            /**
+             * Sync Interval Minutes
+             * @default 60
+             */
+            sync_interval_minutes: number;
+        };
+        /** ServiceAccountOut */
+        ServiceAccountOut: {
+            /** Username */
+            username?: string | null;
+            /** Password Set */
+            password_set: boolean;
         };
         /**
          * SessionLogEntryOut
@@ -2550,7 +2512,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LibrarySettingsIn"];
+                "application/json": components["schemas"]["ServiceAccountIn"];
             };
         };
         responses: {
@@ -2584,39 +2546,6 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["HardcoverSettingsIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AdminSettingsOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_admin_settings_save_grimmory_admin_api_admin_settings_grimmory_admin_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["GrimmoryAdminSettingsIn"];
             };
         };
         responses: {

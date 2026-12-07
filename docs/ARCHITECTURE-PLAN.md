@@ -263,5 +263,5 @@ Rough totals: Phase A 25–36 h, Phase B 12–16 h, Phase C sized per feature. S
 3. **"This time last year"**: the 90 days starting at today's date a year ago (assumed above), or the same calendar month last year?
 4. **Comment format**: keep the `# Function Name / Description / Parameters / Returns` blocks CLAUDE.md requires, or switch to type hints + one-line docstrings as files move?
 5. **Missing design docs**: code cites `DESIGN-multi-edition-refactor.md`, `SPEC.md` and "Decision 2/5/6/8/9", none of which are in the repo. Add them, or point those comments at this document?
-6. **Service account privilege**: catalog sync running with admin rights; acceptable?
+6. ~~**Service account privilege**~~: decided 2026-12-07, the admin account does the catalog sync too (it sees the same 319 books as the old sync account).
 7. **Physical as an edition**: kept per user on `entries` in this sketch; say so before step 5 if you'd rather model it as a third edition kind.

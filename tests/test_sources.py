@@ -39,13 +39,12 @@ def test_get_source_is_none_without_grimmory_url(conn, monkeypatch):
 
 def test_get_source_builds_grimmory_with_configured_accounts(conn, monkeypatch):
     monkeypatch.setenv("GRIMMORY_BASE_URL", BASE + "/")
-    models.set_library_settings(conn, username="sync", password="pw", sync_interval_minutes=60)
+    models.set_service_account(conn, username="svc", password="pw")
 
     source = sources.get_source(conn)
 
     assert source.base_url == BASE
-    assert source.sync_account == Account("sync", "pw")
-    assert source.admin_account is None
+    assert source.service_account == Account("svc", "pw")
 
 
 def test_unknown_library_source_is_refused(conn, monkeypatch):
@@ -55,17 +54,17 @@ def test_unknown_library_source_is_refused(conn, monkeypatch):
         sources.get_source(conn)
 
 
-def test_catalog_logs_in_with_the_sync_account(fake_grimmory):
+def test_catalog_logs_in_with_the_service_account(fake_grimmory):
     fake_grimmory.route("POST", "/api/v1/auth/login", json={"accessToken": "sync-token"})
     fake_grimmory.route("GET", "/api/v1/books", json=[{"id": 1, "title": "Dune"}])
 
-    books = GrimmorySource(BASE, sync_account=Account("sync", "pw")).catalog()
+    books = GrimmorySource(BASE, service_account=Account("svc", "pw")).catalog()
 
     assert books == [{"id": 1, "title": "Dune"}]
     assert fake_grimmory.requests[1].headers["Authorization"] == "Bearer sync-token"
 
 
-def test_catalog_without_sync_account_raises():
+def test_catalog_without_service_account_raises():
     with pytest.raises(GrimmoryError, match="not configured"):
         GrimmorySource(BASE).catalog()
 
@@ -102,13 +101,13 @@ def test_set_finished_date_posts_date(fake_grimmory):
     ]
 
 
-def test_set_content_limit_uses_admin_account(fake_grimmory):
+def test_set_content_limit_uses_the_service_account(fake_grimmory):
     fake_grimmory.route("POST", "/api/v1/auth/login", json={"accessToken": "admin-token"})
     fake_grimmory.route("GET", "/api/v1/users", json=[{"id": 7, "username": "kyle"}])
     fake_grimmory.route("GET", "/api/v1/users/7/content-restrictions", json=[])
     fake_grimmory.route("PUT", "/api/v1/users/7/content-restrictions", json=[])
 
-    GrimmorySource(BASE, admin_account=Account("admin", "pw")).set_content_limit("kyle", 3)
+    GrimmorySource(BASE, service_account=Account("svc", "pw")).set_content_limit("kyle", 3)
 
     [body] = _bodies(fake_grimmory, "PUT", "/api/v1/users/7/content-restrictions")
     assert body == [{"userId": 7, "restrictionType": "AGE_RATING", "mode": "EXCLUDE", "value": "18"}]

@@ -286,33 +286,29 @@ def test_list_aggregate_tbr_empty(conn):
     assert models.list_aggregate_tbr(conn) == []
 
 
-def test_get_library_settings_unset_returns_none(conn):
-    assert models.get_library_settings(conn) is None
+def test_service_account_unset_returns_none(conn):
+    assert models.get_service_account(conn) is None
 
 
-def test_set_and_get_library_settings_round_trips(conn):
-    models.set_library_settings(
-        conn,
-        username="tbr-sync",
-        password="hunter2",
-        sync_interval_minutes=30,
-    )
-    settings = models.get_library_settings(conn)
-    assert settings.username == "tbr-sync"
-    assert settings.password == "hunter2"
-    assert settings.sync_interval_minutes == 30
+def test_service_account_round_trips_and_upserts(conn):
+    models.set_service_account(conn, "a", "a")
+    models.set_service_account(conn, "b", "b")
+
+    assert models.get_service_account(conn) == models.ServiceAccount("b", "b")
 
 
-def test_set_library_settings_upserts(conn):
-    models.set_library_settings(
-        conn, username="a", password="a", sync_interval_minutes=60
-    )
-    models.set_library_settings(
-        conn, username="b", password="b", sync_interval_minutes=15
-    )
-    settings = models.get_library_settings(conn)
-    assert settings.username == "b"
-    assert settings.sync_interval_minutes == 15
+def test_setting_set_to_none_is_removed(conn):
+    models.set_hardcover_api_key(conn, "key")
+    models.set_hardcover_api_key(conn, None)
+
+    assert models.get_hardcover_api_key(conn) is None
+    assert conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0
+
+
+def test_sync_interval_round_trips_as_int(conn):
+    assert models.get_sync_interval_minutes(conn) is None
+    models.set_sync_interval_minutes(conn, 15)
+    assert models.get_sync_interval_minutes(conn) == 15
 
 
 # --- search_library_catalog ---

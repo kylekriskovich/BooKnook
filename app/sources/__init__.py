@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from app.models import get_grimmory_admin_settings, get_library_settings
+from app.models import get_service_account
 from app.sources.auth import AuthProvider
 from app.sources.base import Account, LibrarySource
 
@@ -38,8 +38,7 @@ def get_source(db_connection) -> Optional[LibrarySource]:
         return None
     return GrimmorySource(
         base_url,
-        sync_account=_account(get_library_settings(db_connection)),
-        admin_account=_account(get_grimmory_admin_settings(db_connection)),
+        service_account=_account(get_service_account(db_connection)),
     )
 
 

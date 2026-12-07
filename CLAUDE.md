@@ -92,9 +92,9 @@ once at import in `app/dates.py` — restart after changing), `TBR_LOG_LEVEL`, `
   - **`api.py`** — one function per Grimmory REST endpoint (books, sessions, shelves, covers,
     progress write-backs, content restrictions).
   - **`auth.py`** — signing in: users' login and the refresh-token dance (`get_valid_access_token`,
-    lock-per-user since Grimmory rotates/revokes on every use), plus the sync and admin accounts.
+    lock-per-user since Grimmory rotates/revokes on every use), plus the service account.
   - **`source.py`** — `GrimmorySource`/`GrimmoryAuthProvider`, thin adapters over `api.py`/`auth.py`.
-- **`library_check.py`** — catalog sync with the read-only sync account (catalog cache refresh +
+- **`library_check.py`** — catalog sync with the service account (catalog cache refresh +
   fuzzy ownership matching via `rapidfuzz`) and, via `sync_user_reading_status`, applies a logged-in user's own Grimmory reading status onto their local
   shelves. Also runs the app's only background task, `run_periodic_sync` (started in `main.py`'s
   lifespan, skipped when `TBR_ENVIRONMENT=test`), which loops forever syncing every known user's
@@ -123,17 +123,18 @@ pages replicate the old app's CSS-only view toggles (`app.css`'s `#view-spine:ch
 sibling-selector pattern) by rendering both variants and letting a hidden radio input's `checked`
 state pick one — see `(app)/+layout.svelte` and `CalendarSection.svelte`.
 
-### Three distinct Grimmory account types — don't conflate them
+### Two kinds of Grimmory account — don't conflate them
 
-1. **The logged-in user's own credentials** (`sources/grimmory/auth.py`'s `login`) — used for sign-in and reading
-   status/session data scoped to that person. Password is never stored; only the rotating refresh
-   token is persisted (`users.grimmory_refresh_token`). Access tokens are cached in memory per
-   user (`_access_token_cache`) so not every request burns a refresh.
-2. **A dedicated read-only sync account** (`library_settings` table, configured at
-   `/admin/settings`; its URL is `GRIMMORY_BASE_URL` like every other account) — used by
-   `library_check.py` for the periodic full-catalog fetch. Logs in fresh on every call.
-3. **A separate admin-privileged account** (`grimmory_admin_settings` table) — used only by
-   the content-restriction endpoints in `sources/grimmory/api.py` for the spice scale. Logs in fresh on every call.
+1. **Each reader's own credentials** (`sources/grimmory/auth.py`'s `login`) — used for sign-in and
+   reading status/session data scoped to that person. Password is never stored; only the rotating
+   refresh token is persisted (`users.grimmory_refresh_token`). Access tokens are cached in memory
+   per user (`_access_token_cache`) so not every request burns a refresh.
+2. **One admin-level service account** (`service_account.*` keys in the `settings` table,
+   configured at `/admin/settings`) — BooKnook's own login for the periodic catalog fetch, cover
+   downloads and the spice scale's content restrictions. Logs in fresh on every call.
+
+Both use `GRIMMORY_BASE_URL`. Deployment-wide configuration lives in the key/value `settings`
+table (`models.get_setting`/`set_settings`), not in per-feature tables.
 
 ### `/admin` and `/admin/settings` have no in-app authorization
 

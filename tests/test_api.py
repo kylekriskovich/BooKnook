@@ -175,10 +175,7 @@ def test_api_home_lists_shelves(client):
 def test_api_home_entry_flags_paired_audiobook_availability(client):
     user = _logged_in_client(client)
     conn = models.get_connection()
-    models.set_library_settings(
-        conn, username="tbr-sync", password="hunter2",
-        sync_interval_minutes=60,
-    )
+    models.set_service_account(conn, username="tbr-sync", password="hunter2")
     paired_book = models.create_book(conn, title="Dune", author="Frank Herbert")
     models.add_tbr_entry(conn, user.id, paired_book.id)
     unpaired_book = models.create_book(conn, title="Project Hail Mary", author="Andy Weir")
@@ -1707,7 +1704,7 @@ def test_api_settings_sync_prompts_reconnect_when_no_valid_session(client, monke
 
 def _configure_grimmory_admin(username="kyle-admin", password="adminpass"):
     conn = models.get_connection()
-    models.set_grimmory_admin_settings(conn, username=username, password=password)
+    models.set_service_account(conn, username=username, password=password)
     conn.close()
 
 
@@ -1897,7 +1894,7 @@ def test_api_search_library_never_returns_audiobooks(client):
 def test_api_search_uses_hardcover_when_configured(client, monkeypatch):
     _logged_in_client(client)
     conn = models.get_connection()
-    models.set_search_settings(conn, hardcover_api_key="test-key")
+    models.set_hardcover_api_key(conn, "test-key")
     conn.close()
     monkeypatch.setattr(
         main,
@@ -1916,7 +1913,7 @@ def test_api_search_uses_hardcover_when_configured(client, monkeypatch):
 def test_api_search_shows_fallback_error_on_hardcover_failure(client, monkeypatch):
     _logged_in_client(client)
     conn = models.get_connection()
-    models.set_search_settings(conn, hardcover_api_key="test-key")
+    models.set_hardcover_api_key(conn, "test-key")
     conn.close()
 
     def fail(q, key):
@@ -2011,10 +2008,7 @@ def test_api_admin_needed_entry_exposes_book_id(client):
 
 def _configure_library_check():
     conn = models.get_connection()
-    models.set_library_settings(
-        conn, username="tbr-sync", password="hunter2",
-        sync_interval_minutes=60,
-    )
+    models.set_service_account(conn, username="tbr-sync", password="hunter2")
     conn.close()
 
 
@@ -2489,31 +2483,23 @@ def test_api_admin_library_search_works_without_login(client):
 
 def test_api_admin_settings_never_leaks_stored_passwords(client):
     conn = models.get_connection()
-    models.set_library_settings(
-        conn, username="tbr-sync", password="hunter2", sync_interval_minutes=30
-    )
-    models.set_grimmory_admin_settings(conn, username="admin", password="adminpass")
-    models.set_search_settings(conn, hardcover_api_key="secret-key")
+    models.set_service_account(conn, username="tbr-sync", password="hunter2")
+    models.set_hardcover_api_key(conn, "secret-key")
     conn.close()
 
     response = client.get("/api/admin/settings")
 
     assert response.status_code == 200
     body = response.json()
-    assert body["library_settings"]["password_set"] is True
-    assert "password" not in body["library_settings"]
+    assert body["service_account"] == {"username": "tbr-sync", "password_set": True}
     assert "hunter2" not in response.text
-    assert body["grimmory_admin_settings"]["password_set"] is True
-    assert "adminpass" not in response.text
     assert body["hardcover_api_key_set"] is True
     assert "secret-key" not in response.text
 
 
 def test_api_admin_settings_save_blank_password_keeps_existing_password(client):
     conn = models.get_connection()
-    models.set_library_settings(
-        conn, username="tbr-sync", password="hunter2", sync_interval_minutes=30
-    )
+    models.set_service_account(conn, username="tbr-sync", password="hunter2")
     conn.close()
 
     response = client.post(
@@ -2523,10 +2509,12 @@ def test_api_admin_settings_save_blank_password_keeps_existing_password(client):
 
     assert response.status_code == 200
     conn = models.get_connection()
-    settings = models.get_library_settings(conn)
+    account = models.get_service_account(conn)
+    interval = models.get_sync_interval_minutes(conn)
     conn.close()
-    assert settings.password == "hunter2"
-    assert settings.sync_interval_minutes == 45
+    assert account.password == "hunter2"
+    assert interval == 45
+    assert response.json()["sync_interval_minutes"] == 45
 
 
 def test_api_login_runs_reading_status_sync_with_the_fresh_token(client, monkeypatch):
@@ -2541,3 +2529,9 @@ def test_api_login_runs_reading_status_sync_with_the_fresh_token(client, monkeyp
 
     assert response.status_code == 200
     assert synced == ["fresh-access"]
+
+
+def test_api_admin_settings_rejects_non_positive_sync_interval(client):
+    response = client.post("/api/admin/settings", json={"username": "svc", "sync_interval_minutes": 0})
+
+    assert response.status_code == 422

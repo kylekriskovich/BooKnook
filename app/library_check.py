@@ -35,7 +35,8 @@ from app.models import (
     find_book_id_claiming_grimmory_id,
     get_audiobook_pairings,
     get_connection,
-    get_library_settings,
+    get_service_account,
+    get_sync_interval_minutes,
     get_linked_editions_for_ebook,
     get_tbr_entry,
     get_user,
@@ -63,7 +64,7 @@ from app.models import (
 logger = logging.getLogger(__name__)
 
 # Grimmory catalog sync + book matching for the library cross-check. The sync account's
-# credentials live in the library_settings table (/admin/settings); its URL is GRIMMORY_BASE_URL.
+# credentials live in the settings table (/admin/settings); its URL is GRIMMORY_BASE_URL.
 
 
 # Default names for the two Grimmory shelves this app keeps in sync - only used the first time a
@@ -109,19 +110,17 @@ def _is_audiobook(book: dict) -> bool:
     return (book.get("primaryFile") or {}).get("bookType") == "AUDIOBOOK"
 
 
-# Kept as an alias until every caller says GrimmoryError (step 2f).
-
 # Function Name: _config
-# Description: Reads the sync account's connection settings, if fully configured.
+# Description: Reads the service account's connection settings, if fully configured.
 # Parameters:
 # - db_connection: Database connection.
 # Returns: (base_url, username, password) tuple, or None if not configured.
 def _config(db_connection) -> Optional[tuple[str, str, str]]:
     base_url = configured_base_url()
-    settings = get_library_settings(db_connection)
-    if not (base_url and settings and settings.username and settings.password):
+    account = get_service_account(db_connection)
+    if not (base_url and account and account.is_complete):
         return None
-    return base_url.rstrip("/"), settings.username, settings.password
+    return base_url.rstrip("/"), account.username, account.password
 
 # Function Name: is_configured
 # Description: Checks whether the Grimmory library-check connection is configured.
@@ -137,9 +136,7 @@ def is_configured(db_connection) -> bool:
 # - db_connection: Database connection.
 # Returns: Sync interval in seconds (int)
 def _sync_interval_seconds(db_connection) -> int:
-    settings = get_library_settings(db_connection)
-    minutes = settings.sync_interval_minutes if settings else DEFAULT_SYNC_INTERVAL_MINUTES
-    return minutes * 60
+    return (get_sync_interval_minutes(db_connection) or DEFAULT_SYNC_INTERVAL_MINUTES) * 60
 
 # Function Name: _book_to_catalog_entry
 # Description: Converts a raw Grimmory book dict into a LibraryCatalogEntry.

@@ -132,21 +132,15 @@ class LibrarySyncState:
 
 
 @dataclass
-class LibrarySettings:
+class ServiceAccount:
+    """The one Grimmory account BooKnook signs in with on its own (catalog, covers, spice scale)."""
+
     username: Optional[str]
     password: Optional[str]
-    sync_interval_minutes: int
 
-
-@dataclass
-class SearchSettings:
-    hardcover_api_key: Optional[str]
-
-
-@dataclass
-class GrimmoryAdminSettings:
-    username: Optional[str]
-    password: Optional[str]
+    @property
+    def is_complete(self) -> bool:
+        return bool(self.username and self.password)
 
 
 @dataclass
@@ -1001,31 +995,33 @@ def get_linked_editions_for_ebook(
     ]
 
 
-# These four tables (library_sync_state, library_settings, search_settings,
-# grimmory_admin_settings) are each a single always-id=1 config row - _get_singleton_row/
-# _upsert_singleton share that shape so each get_*/set_* pair below is just column names.
-
-def _get_singleton_row(conn: sqlite3.Connection, table: str, columns: str = "*") -> Optional[sqlite3.Row]:
-    return conn.execute(f"SELECT {columns} FROM {table} WHERE id = 1").fetchone()
+# --- settings: one key/value table for deployment-wide configuration ---
 
 
-def _upsert_singleton(conn: sqlite3.Connection, table: str, values: dict) -> None:
-    columns = list(values.keys())
-    assignments = ", ".join(f"{col} = excluded.{col}" for col in columns)
-    conn.execute(
-        f"INSERT INTO {table} (id, {', '.join(columns)}) "
-        f"VALUES (1, {', '.join('?' for _ in columns)}) "
-        f"ON CONFLICT(id) DO UPDATE SET {assignments}",
-        tuple(values.values()),
-    )
-    conn.commit()
+def get_setting(db_connection: sqlite3.Connection, key: str) -> Optional[str]:
+    row = db_connection.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def set_settings(db_connection: sqlite3.Connection, values: dict[str, Optional[str]]) -> None:
+    """Writes several settings in one transaction; a None value removes the key."""
+    for key, value in values.items():
+        if value is None:
+            db_connection.execute("DELETE FROM settings WHERE key = ?", (key,))
+        else:
+            db_connection.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+    db_connection.commit()
 
 
 def get_library_sync_state(db_connection: sqlite3.Connection) -> Optional[LibrarySyncState]:
-    row = _get_singleton_row(db_connection, "library_sync_state", "last_synced_at, last_error")
-    if row is None:
+    synced_at = get_setting(db_connection, "catalog_sync.last_synced_at")
+    error = get_setting(db_connection, "catalog_sync.last_error")
+    if synced_at is None and error is None:
         return None
-    return LibrarySyncState(last_synced_at=row["last_synced_at"], last_error=row["last_error"])
+    return LibrarySyncState(last_synced_at=synced_at, last_error=error)
 
 
 def set_library_sync_state(
@@ -1033,71 +1029,36 @@ def set_library_sync_state(
     last_synced_at: Optional[str] = None,
     last_error: Optional[str] = None,
 ) -> None:
-    _upsert_singleton(
-        db_connection,
-        "library_sync_state",
-        {"last_synced_at": last_synced_at, "last_error": last_error},
-    )
+    set_settings(db_connection, {"catalog_sync.last_synced_at": last_synced_at, "catalog_sync.last_error": last_error})
 
 
-# --- library_settings ---
-
-def get_library_settings(db_connection: sqlite3.Connection) -> Optional[LibrarySettings]:
-    row = _get_singleton_row(db_connection, "library_settings")
-    if row is None:
+def get_service_account(db_connection: sqlite3.Connection) -> Optional[ServiceAccount]:
+    username = get_setting(db_connection, "service_account.username")
+    password = get_setting(db_connection, "service_account.password")
+    if username is None and password is None:
         return None
-    return LibrarySettings(
-        username=row["username"],
-        password=row["password"],
-        sync_interval_minutes=row["sync_interval_minutes"],
-    )
+    return ServiceAccount(username=username, password=password)
 
 
-def set_library_settings(
-    db_connection: sqlite3.Connection,
-    username: Optional[str],
-    password: Optional[str],
-    sync_interval_minutes: int,
-) -> None:
-    _upsert_singleton(
-        db_connection,
-        "library_settings",
-        {
-            "username": username,
-            "password": password,
-            "sync_interval_minutes": sync_interval_minutes,
-        },
-    )
+def set_service_account(db_connection: sqlite3.Connection, username: Optional[str], password: Optional[str]) -> None:
+    set_settings(db_connection, {"service_account.username": username, "service_account.password": password})
 
 
-# --- search_settings ---
-
-def get_search_settings(db_connection: sqlite3.Connection) -> Optional[SearchSettings]:
-    row = _get_singleton_row(db_connection, "search_settings")
-    if row is None:
-        return None
-    return SearchSettings(hardcover_api_key=row["hardcover_api_key"])
+def get_sync_interval_minutes(db_connection: sqlite3.Connection) -> Optional[int]:
+    value = get_setting(db_connection, "catalog_sync.interval_minutes")
+    return int(value) if value is not None else None
 
 
-def set_search_settings(db_connection: sqlite3.Connection, hardcover_api_key: Optional[str]) -> None:
-    _upsert_singleton(db_connection, "search_settings", {"hardcover_api_key": hardcover_api_key})
+def set_sync_interval_minutes(db_connection: sqlite3.Connection, minutes: int) -> None:
+    set_settings(db_connection, {"catalog_sync.interval_minutes": str(minutes)})
 
 
-# --- grimmory_admin_settings ---
-
-def get_grimmory_admin_settings(db_connection: sqlite3.Connection) -> Optional[GrimmoryAdminSettings]:
-    row = _get_singleton_row(db_connection, "grimmory_admin_settings")
-    if row is None:
-        return None
-    return GrimmoryAdminSettings(username=row["username"], password=row["password"])
+def get_hardcover_api_key(db_connection: sqlite3.Connection) -> Optional[str]:
+    return get_setting(db_connection, "hardcover.api_key")
 
 
-def set_grimmory_admin_settings(
-    db_connection: sqlite3.Connection, username: Optional[str], password: Optional[str]
-) -> None:
-    _upsert_singleton(
-        db_connection, "grimmory_admin_settings", {"username": username, "password": password}
-    )
+def set_hardcover_api_key(db_connection: sqlite3.Connection, api_key: Optional[str]) -> None:
+    set_settings(db_connection, {"hardcover.api_key": api_key})
 
 
 # --- goals ---

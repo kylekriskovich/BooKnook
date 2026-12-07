@@ -9,50 +9,28 @@
 	let settings = $state(data.settings);
 
 	// svelte-ignore state_referenced_locally
-	let libraryUsername = $state(settings.library_settings?.username ?? '');
-	let libraryPassword = $state('');
+	let accountUsername = $state(settings.service_account?.username ?? '');
+	let accountPassword = $state('');
 	// svelte-ignore state_referenced_locally
-	let syncIntervalMinutes = $state(
-		settings.library_settings?.sync_interval_minutes ?? settings.default_sync_interval_minutes
-	);
-	let savingLibrary = $state(false);
+	let syncIntervalMinutes = $state(settings.sync_interval_minutes);
+	let savingAccount = $state(false);
 
-	async function saveLibrary(event: SubmitEvent) {
+	async function saveAccount(event: SubmitEvent) {
 		event.preventDefault();
-		savingLibrary = true;
+		savingAccount = true;
 		try {
 			settings = unwrap(
 				await api.POST('/api/admin/settings', {
 					body: {
-						username: libraryUsername,
-						password: libraryPassword,
+						username: accountUsername,
+						password: accountPassword,
 						sync_interval_minutes: syncIntervalMinutes
 					}
 				})
 			);
-			libraryPassword = '';
+			accountPassword = '';
 		} finally {
-			savingLibrary = false;
-		}
-	}
-
-	// svelte-ignore state_referenced_locally
-	let adminUsername = $state(settings.grimmory_admin_settings?.username ?? '');
-	let adminPassword = $state('');
-	let savingAdmin = $state(false);
-
-	async function saveAdmin(event: SubmitEvent) {
-		event.preventDefault();
-		savingAdmin = true;
-		try {
-			settings = unwrap(
-				await api.POST('/api/admin/settings/grimmory-admin', {
-					body: { username: adminUsername, password: adminPassword }
-				})
-			);
-			adminPassword = '';
-		} finally {
-			savingAdmin = false;
+			savingAccount = false;
 		}
 	}
 
@@ -80,48 +58,31 @@
 </div>
 
 <div class="settings-section">
-	<div class="settings-section-title">Library cross-check</div>
-	<p class="empty-state">Flags which TBR books are already in the library, using the Grimmory server set in GRIMMORY_BASE_URL. Leave blank to disable.</p>
+	<div class="settings-section-title">Grimmory service account</div>
+	<p class="empty-state">
+		One Grimmory admin account BooKnook uses on its own: it checks which wanted books are in the
+		library, downloads covers and applies the spice scale. The server is GRIMMORY_BASE_URL. Leave
+		blank to turn these off.
+	</p>
 
-	<form class="settings-form" onsubmit={saveLibrary}>
+	<form class="settings-form" onsubmit={saveAccount}>
 		<label>
 			Username
-			<input type="text" bind:value={libraryUsername} />
+			<input type="text" bind:value={accountUsername} />
 		</label>
 		<label>
 			Password
 			<input
 				type="password"
-				placeholder={settings.library_settings?.password_set ? 'Leave blank to keep current password' : ''}
-				bind:value={libraryPassword}
+				placeholder={settings.service_account?.password_set ? 'Leave blank to keep current password' : ''}
+				bind:value={accountPassword}
 			/>
 		</label>
 		<label>
-			Sync interval (minutes)
+			Catalog sync interval (minutes)
 			<input type="number" min="1" bind:value={syncIntervalMinutes} />
 		</label>
-		<button type="submit" class="btn btn-accent" disabled={savingLibrary}>Save</button>
-	</form>
-</div>
-
-<div class="settings-section">
-	<div class="settings-section-title">Grimmory admin credentials</div>
-	<p class="empty-state"></p>
-
-	<form class="settings-form" onsubmit={saveAdmin}>
-		<label>
-			Username
-			<input type="text" bind:value={adminUsername} />
-		</label>
-		<label>
-			Password
-			<input
-				type="password"
-				placeholder={settings.grimmory_admin_settings?.password_set ? 'Leave blank to keep current password' : ''}
-				bind:value={adminPassword}
-			/>
-		</label>
-		<button type="submit" class="btn btn-accent" disabled={savingAdmin}>Save</button>
+		<button type="submit" class="btn btn-accent" disabled={savingAccount}>Save</button>
 	</form>
 </div>
 

@@ -353,10 +353,41 @@ def _m002_goals_per_year(db_connection: sqlite3.Connection) -> None:
     )
 
 
+def _m003_settings_and_one_service_account(db_connection: sqlite3.Connection) -> None:
+    # One key/value table replaces four single-row config tables, and one Grimmory service account
+    # replaces the separate sync and admin accounts: the admin one when set, since it can do both.
+    db_connection.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+
+    def row(sql: str):
+        return db_connection.execute(sql).fetchone() or (None, None, None)
+
+    admin_user, admin_password = row("SELECT username, password FROM grimmory_admin_settings WHERE id = 1")[:2]
+    sync_user, sync_password, interval = row(
+        "SELECT username, password, sync_interval_minutes FROM library_settings WHERE id = 1"
+    )
+    username, password = (admin_user, admin_password) if admin_user and admin_password else (sync_user, sync_password)
+    synced_at, sync_error = row("SELECT last_synced_at, last_error FROM library_sync_state WHERE id = 1")[:2]
+    (hardcover_key,) = row("SELECT hardcover_api_key FROM search_settings WHERE id = 1")[:1]
+    values = {
+        "service_account.username": username,
+        "service_account.password": password,
+        "catalog_sync.interval_minutes": None if interval is None else str(interval),
+        "catalog_sync.last_synced_at": synced_at,
+        "catalog_sync.last_error": sync_error,
+        "hardcover.api_key": hardcover_key,
+    }
+    db_connection.executemany(
+        "INSERT INTO settings (key, value) VALUES (?, ?)", [(k, v) for k, v in values.items() if v is not None]
+    )
+    for table in ("grimmory_admin_settings", "library_settings", "library_sync_state", "search_settings"):
+        db_connection.execute(f"DROP TABLE {table}")
+
+
 # Append-only: MIGRATIONS[n - 1] upgrades a database from version n - 1 to n.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_baseline,
     _m002_goals_per_year,
+    _m003_settings_and_one_service_account,
 ]
 LATEST_VERSION = len(MIGRATIONS)
 

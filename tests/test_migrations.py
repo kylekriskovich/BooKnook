@@ -95,3 +95,54 @@ def test_goals_migration_keys_existing_goals_by_the_year_they_were_set(tmp_path)
     models.upsert_goal(conn, alice.id, 2027, 60)
     assert models.get_goal(conn, alice.id, 2026).target_count == 50  # 2026 kept
     conn.close()
+
+
+def _database_at_version_2(tmp_path):
+    conn = models.get_connection(str(tmp_path / "tbr.db"))
+    migrations._m001_baseline(conn)
+    migrations._m002_goals_per_year(conn)
+    conn.execute("PRAGMA user_version = 2")
+    return conn
+
+
+def test_settings_migration_keeps_the_admin_account_as_the_service_account(tmp_path):
+    conn = _database_at_version_2(tmp_path)
+    conn.execute("INSERT INTO library_settings (id, base_url, username, password, sync_interval_minutes) "
+                 "VALUES (1, 'https://g.example.com', 'sync', 'sync-pw', 30)")
+    conn.execute("INSERT INTO grimmory_admin_settings (id, username, password) VALUES (1, 'admin', 'admin-pw')")
+    conn.execute("INSERT INTO search_settings (id, hardcover_api_key) VALUES (1, 'hc-key')")
+    conn.execute("INSERT INTO library_sync_state (id, last_synced_at, last_error) VALUES (1, '2026-12-07T06:48:50Z', NULL)")
+    conn.commit()
+
+    migrations.migrate(conn)
+
+    assert models.get_service_account(conn) == models.ServiceAccount("admin", "admin-pw")
+    assert models.get_sync_interval_minutes(conn) == 30
+    assert models.get_hardcover_api_key(conn) == "hc-key"
+    assert models.get_library_sync_state(conn).last_synced_at == "2026-12-07T06:48:50Z"
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert not tables & {"library_settings", "grimmory_admin_settings", "search_settings", "library_sync_state"}
+    conn.close()
+
+
+def test_settings_migration_falls_back_to_the_sync_account_without_an_admin_one(tmp_path):
+    conn = _database_at_version_2(tmp_path)
+    conn.execute("INSERT INTO library_settings (id, base_url, username, password, sync_interval_minutes) "
+                 "VALUES (1, NULL, 'sync', 'sync-pw', 60)")
+    conn.commit()
+
+    migrations.migrate(conn)
+
+    assert models.get_service_account(conn) == models.ServiceAccount("sync", "sync-pw")
+    assert models.get_hardcover_api_key(conn) is None
+    conn.close()
+
+
+def test_settings_migration_on_an_unconfigured_database_leaves_settings_empty(tmp_path):
+    conn = _database_at_version_2(tmp_path)
+    conn.commit()
+
+    migrations.migrate(conn)
+
+    assert conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0
+    conn.close()

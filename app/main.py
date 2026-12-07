@@ -26,6 +26,9 @@ from app.sources.grimmory.client import GrimmoryError
 from app.hardcover import HardcoverSearchError, search_hardcover
 from app.metadata import SearchResult, search_books
 from app.models import (
+    set_hardcover_api_key,
+    set_service_account,
+    set_sync_interval_minutes,
     User,
     add_physical_reading_session,
     add_tbr_entry,
@@ -38,15 +41,15 @@ from app.models import (
     get_connection,
     get_goal,
     list_goal_years,
-    get_grimmory_admin_settings,
     get_library_catalog,
-    get_library_settings,
+    get_hardcover_api_key,
     get_library_sync_state,
+    get_service_account,
+    get_sync_interval_minutes,
     get_linked_editions,
     get_linked_editions_for_ebook,
     get_or_create_user,
     get_physical_reading_session,
-    get_search_settings,
     get_tbr_entry,
     get_user,
     group_duplicate_reading_sessions,
@@ -59,12 +62,9 @@ from app.models import (
     set_audiobook_pairing,
     set_book_manual_match_and_grimmory_id,
     set_calendar_view_preference,
-    set_grimmory_admin_settings,
     set_grimmory_refresh_token,
-    set_library_settings,
     set_linked_edition,
     set_onboarded,
-    set_search_settings,
     set_spice_level,
     set_sync_to_device_enabled,
     set_sync_to_device_shelf_id,
@@ -1157,7 +1157,7 @@ def api_settings_spice(
         error = str(exc)
 
     if error is None and admin_session is None:
-        error = "Ask your admin to set up Grimmory admin access first (/admin/settings)"
+        error = "Ask your admin to set up the Grimmory service account first (/admin/settings)"
     elif error is None:
         admin_base_url, admin_token = admin_session
         try:
@@ -1217,8 +1217,7 @@ def api_search(
     db_connection: sqlite3.Connection = Depends(get_db),
 ):
     query = q.strip()
-    search_settings = get_search_settings(db_connection)
-    hardcover_key = search_settings.hardcover_api_key if search_settings else None
+    hardcover_key = get_hardcover_api_key(db_connection)
 
     error = False
     error_message = None
@@ -1781,41 +1780,26 @@ def api_admin_pair_audiobook(
 
 @app.get("/api/admin/settings", response_model=schemas.AdminSettingsOut)
 def api_admin_settings(db_connection: sqlite3.Connection = Depends(get_db)):
-    settings = get_library_settings(db_connection)
-    search_settings = get_search_settings(db_connection)
-    admin_credentials = get_grimmory_admin_settings(db_connection)
+    account = get_service_account(db_connection)
     return schemas.AdminSettingsOut(
-        library_settings=schemas.LibrarySettingsOut(
-            username=settings.username,
-            password_set=bool(settings.password),
-            sync_interval_minutes=settings.sync_interval_minutes,
-        )
-        if settings
+        service_account=schemas.ServiceAccountOut(username=account.username, password_set=bool(account.password))
+        if account
         else None,
-        grimmory_admin_settings=schemas.GrimmoryAdminSettingsOut(
-            username=admin_credentials.username,
-            password_set=bool(admin_credentials.password),
-        )
-        if admin_credentials
-        else None,
-        hardcover_api_key_set=bool(search_settings and search_settings.hardcover_api_key),
+        sync_interval_minutes=get_sync_interval_minutes(db_connection) or library_check.DEFAULT_SYNC_INTERVAL_MINUTES,
+        hardcover_api_key_set=bool(get_hardcover_api_key(db_connection)),
         default_sync_interval_minutes=library_check.DEFAULT_SYNC_INTERVAL_MINUTES,
     )
 
 
 @app.post("/api/admin/settings", response_model=schemas.AdminSettingsOut)
 def api_admin_settings_save(
-    payload: schemas.LibrarySettingsIn,
+    payload: schemas.ServiceAccountIn,
     db_connection: sqlite3.Connection = Depends(get_db),
 ):
-    existing = get_library_settings(db_connection)
+    existing = get_service_account(db_connection)
     resolved_password = _keep_if_blank(payload.password, existing.password if existing else None)
-    set_library_settings(
-        db_connection,
-        username=payload.username or None,
-        password=resolved_password,
-        sync_interval_minutes=payload.sync_interval_minutes,
-    )
+    set_service_account(db_connection, username=payload.username or None, password=resolved_password)
+    set_sync_interval_minutes(db_connection, payload.sync_interval_minutes)
     return api_admin_settings(db_connection)
 
 
@@ -1824,20 +1808,6 @@ def api_admin_settings_save_hardcover(
     payload: schemas.HardcoverSettingsIn,
     db_connection: sqlite3.Connection = Depends(get_db),
 ):
-    existing = get_search_settings(db_connection)
-    resolved_key = _keep_if_blank(payload.hardcover_api_key, existing.hardcover_api_key if existing else None)
-    set_search_settings(db_connection, hardcover_api_key=resolved_key)
-    return api_admin_settings(db_connection)
-
-
-@app.post("/api/admin/settings/grimmory-admin", response_model=schemas.AdminSettingsOut)
-def api_admin_settings_save_grimmory_admin(
-    payload: schemas.GrimmoryAdminSettingsIn,
-    db_connection: sqlite3.Connection = Depends(get_db),
-):
-    existing = get_grimmory_admin_settings(db_connection)
-    resolved_password = _keep_if_blank(payload.password, existing.password if existing else None)
-    set_grimmory_admin_settings(
-        db_connection, username=payload.username or None, password=resolved_password
-    )
+    resolved_key = _keep_if_blank(payload.hardcover_api_key, get_hardcover_api_key(db_connection))
+    set_hardcover_api_key(db_connection, resolved_key)
     return api_admin_settings(db_connection)

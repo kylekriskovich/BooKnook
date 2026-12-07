@@ -157,12 +157,7 @@ def stub_shelf_sync(monkeypatch):
 @pytest.fixture
 def configured_settings(conn, monkeypatch):
     monkeypatch.setenv("GRIMMORY_BASE_URL", "https://grimmory.example.com")
-    models.set_library_settings(
-        conn,
-        username="tbr-sync",
-        password="hunter2",
-        sync_interval_minutes=60,
-    )
+    models.set_service_account(conn, username="tbr-sync", password="hunter2")
 
 
 # --- is_configured ---

@@ -260,20 +260,14 @@ class AdminOut(BaseModel):
     last_error: Optional[str] = None
 
 
-class LibrarySettingsOut(BaseModel):
-    username: Optional[str] = None
-    password_set: bool
-    sync_interval_minutes: int
-
-
-class GrimmoryAdminSettingsOut(BaseModel):
+class ServiceAccountOut(BaseModel):
     username: Optional[str] = None
     password_set: bool
 
 
 class AdminSettingsOut(BaseModel):
-    library_settings: Optional[LibrarySettingsOut] = None
-    grimmory_admin_settings: Optional[GrimmoryAdminSettingsOut] = None
+    service_account: Optional[ServiceAccountOut] = None
+    sync_interval_minutes: int
     hardcover_api_key_set: bool
     default_sync_interval_minutes: int
 
@@ -368,16 +362,11 @@ class CalendarViewPreferenceIn(BaseModel):
     view: str
 
 
-class LibrarySettingsIn(BaseModel):
+class ServiceAccountIn(BaseModel):
     username: str = ""
     password: str = ""
-    sync_interval_minutes: int = 60
+    sync_interval_minutes: int = Field(60, gt=0)
 
 
 class HardcoverSettingsIn(BaseModel):
     hardcover_api_key: str = ""
-
-
-class GrimmoryAdminSettingsIn(BaseModel):
-    username: str = ""
-    password: str = ""

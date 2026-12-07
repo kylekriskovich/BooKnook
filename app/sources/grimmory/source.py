@@ -15,15 +15,14 @@ class GrimmorySource:
     name = "grimmory"
     capabilities = frozenset(Capability)  # Grimmory supports everything BooKnook uses
 
-    def __init__(self, base_url: str, sync_account: Optional[Account] = None, admin_account: Optional[Account] = None):
+    def __init__(self, base_url: str, service_account: Optional[Account] = None):
         self.base_url = base_url.rstrip("/")
-        self.sync_account = sync_account
-        self.admin_account = admin_account
+        self.service_account = service_account
 
     def catalog(self) -> list[dict]:
-        if self.sync_account is None:
-            raise GrimmoryError("Grimmory sync account is not configured")
-        _token, books = api.fetch_catalog_books(self.base_url, self.sync_account.username, self.sync_account.password)
+        if self.service_account is None:
+            raise GrimmoryError("Grimmory service account is not configured")
+        _token, books = api.fetch_catalog_books(self.base_url, self.service_account.username, self.service_account.password)
         return books
 
     def user_books(self, credential: str) -> list[dict]:
@@ -33,8 +32,8 @@ class GrimmorySource:
         return api.fetch_reading_sessions_for_book(self.base_url, credential, edition_id)
 
     def cover(self, credential: Optional[str], edition_id: int) -> Optional[tuple[bytes, str]]:
-        if credential is None and self.sync_account is not None:
-            credential = auth.login_service_account(self.base_url, self.sync_account.username, self.sync_account.password)
+        if credential is None and self.service_account is not None:
+            credential = auth.login_service_account(self.base_url, self.service_account.username, self.service_account.password)
         if credential is None:
             return None
         return api.fetch_book_cover(self.base_url, credential, edition_id)
@@ -57,9 +56,9 @@ class GrimmorySource:
         api.update_book_progress_percent(self.base_url, credential, edition_id, file_id, 100.0)
 
     def set_content_limit(self, username: str, level: int) -> None:
-        if self.admin_account is None:
-            raise GrimmoryError("Grimmory admin account is not configured")
-        token = auth._admin_login(self.base_url, self.admin_account.username, self.admin_account.password)
+        if self.service_account is None:
+            raise GrimmoryError("Grimmory service account is not configured")
+        token = auth._admin_login(self.base_url, self.service_account.username, self.service_account.password)
         grimmory_user_id = api.find_grimmory_user_id(self.base_url, token, username)
         if grimmory_user_id is None:
             raise GrimmoryError(f"No Grimmory account named {username!r}")

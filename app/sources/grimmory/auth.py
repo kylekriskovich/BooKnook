@@ -12,7 +12,7 @@ from typing import Optional
 
 from app.sources.grimmory import client as grimmory_client
 from app.sources.grimmory.client import GRIMMORY_BASE_URL_ENV, LOGIN_PATH, GrimmoryClient, GrimmoryError
-from app.models import User, get_grimmory_admin_settings, get_user, set_grimmory_refresh_token
+from app.models import User, get_service_account, get_user, set_grimmory_refresh_token
 
 logger = logging.getLogger(__name__)
 
@@ -185,7 +185,7 @@ def get_valid_access_token(db_connection, user: User) -> Optional[str]:
         cache_access_token(user.id, access_token, expires_in)
         return access_token
 
-# --- service accounts: read-only sync account and admin account (spice scale) ---
+# --- the service account: catalog sync, covers and the spice scale ---
 
 # Function Name: login_service_account
 # Description: Logs into Grimmory as the read-only sync account and returns an access token.
@@ -203,14 +203,13 @@ def login_service_account(base_url: str, username: str, password: str) -> Option
         return None
 
 # Function Name: is_configured
-# Description: Checks if the Grimmory admin settings are configured.
+# Description: Checks if the Grimmory service account is configured.
 # Parameters:
 # - db_connection: Database connection.
 # Returns: True if configured, False otherwise.
 def is_configured(db_connection) -> bool:
-    base_url = os.environ.get(GRIMMORY_BASE_URL_ENV)
-    settings = get_grimmory_admin_settings(db_connection)
-    return bool(base_url and settings and settings.username and settings.password)
+    account = get_service_account(db_connection)
+    return bool(os.environ.get(GRIMMORY_BASE_URL_ENV) and account and account.is_complete)
 
 # Function Name: get_admin_session
 # Description: Retrieves an admin session for Grimmory.
@@ -219,10 +218,10 @@ def is_configured(db_connection) -> bool:
 # Returns: Tuple containing the base URL and admin access token, or None if not configured.
 def get_admin_session(db_connection) -> Optional[tuple[str, str]]:
     base_url = os.environ.get(GRIMMORY_BASE_URL_ENV)
-    settings = get_grimmory_admin_settings(db_connection)
-    if not base_url or not settings or not settings.username or not settings.password:
+    account = get_service_account(db_connection)
+    if not base_url or not account or not account.is_complete:
         return None
-    access_token = _admin_login(base_url, settings.username, settings.password)
+    access_token = _admin_login(base_url, account.username, account.password)
     return base_url, access_token
 
 # Function Name: _admin_login
