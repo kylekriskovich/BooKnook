@@ -393,3 +393,9 @@ def test_bar_spans_hides_a_decluttered_span_not_just_its_cover():
     day_25 = flat[dt.date(2026, 7, 25)]
     assert [s.entry.id for s in day_25.cover_spans] == [2]
     assert [s.entry.id for s in day_25.bar_spans if s is not None] == [2]
+
+
+def test_month_spans_abandoned_entry_ends_when_abandoned():
+    entries = [_entry(1, "abandoned", started_at="2026-07-03", finished_at="2026-07-09T10:00:00Z")]
+    spans = rc.month_spans(entries, 2026, 7, today=TODAY)
+    assert (spans[0].start, spans[0].end) == (dt.date(2026, 7, 3), dt.date(2026, 7, 9))

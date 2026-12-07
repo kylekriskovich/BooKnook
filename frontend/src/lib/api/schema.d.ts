@@ -414,23 +414,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/tbr/{entry_id}/sessions/group": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Api Group Duplicate Sessions */
-        post: operations["api_group_duplicate_sessions_api_tbr__entry_id__sessions_group_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/search/library": {
         parameters: {
             query?: never;
@@ -1031,8 +1014,8 @@ export interface components {
         /**
          * SessionLogEntryOut
          * @description One row of the book detail page's merged, newest-first session log - ebook/audiobook rows
-         *     come from cached_reading_sessions (id is Grimmory's own session id), physical rows from
-         *     physical_reading_sessions (id is that table's own id). `source` disambiguates the id space for
+         *     come from reading_sessions with id = Grimmory's own session id, physical rows with id = the
+         *     row's own id. `source` disambiguates the id space for
          *     the delete action, since the two are otherwise unrelated integers. `pages` is exact for
          *     physical (end_page - start_page), an estimate from progress_delta * book.page_count for ebook
          *     (same method as stat_tiles.session_page_delta), and always None for audiobook - Grimmory
@@ -2076,37 +2059,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_group_duplicate_sessions_api_tbr__entry_id__sessions_group_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                entry_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionLogEntryOut"][];
-                };
             };
             /** @description Validation Error */
             422: {

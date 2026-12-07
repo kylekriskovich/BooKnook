@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
+	import { api, unwrap } from '$lib/api/client';
 	import BookHeader from '$lib/components/BookHeader.svelte';
 	import PhysicalOwnershipSection from '$lib/components/PhysicalOwnershipSection.svelte';
 	import PhysicalReadingSessionsSection from '$lib/components/PhysicalReadingSessionsSection.svelte';
@@ -17,6 +19,17 @@
 	// Owned here, not inside ReadingDatesSection, because PhysicalOwnershipSection (a separate
 	// component, rendered above it) needs to show/hide in lockstep with the same edit mode.
 	let editingDates = $state(false);
+
+	let removing = $state(false);
+	async function removeAbandoned() {
+		removing = true;
+		try {
+			unwrap(await api.POST('/api/tbr/{entry_id}/remove', { params: { path: { entry_id: entry.id } } }));
+			await goto('/home');
+		} finally {
+			removing = false;
+		}
+	}
 	$effect(() => {
 		entryId; // dependency only - reset edit mode whenever the viewed book actually changes
 		editingDates = false;
@@ -35,6 +48,21 @@
 	</a>
 	<!-- Title already shown by BookHeader below, right next to the cover - not repeated here. -->
 	<div class="list-header-spacer"></div>
+	{#if entry.status === 'abandoned'}
+		<button
+			type="button"
+			class="iconbtn iconbtn-danger"
+			aria-label="Remove from Abandoned"
+			disabled={removing}
+			onclick={removeAbandoned}
+		>
+			<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true">
+				<path
+					d="M280-120q-33 0-56.5-23.5T200-200v-520h-40v-80h200v-40h240v40h200v80h-40v520q0 33-23.5 56.5T680-120H280Zm400-600H280v520h400v-520ZM360-280h80v-360h-80v360Zm160 0h80v-360h-80v360Z"
+				/>
+			</svg>
+		</button>
+	{/if}
 	{#if entry.owns_physical}
 		<button
 			type="button"

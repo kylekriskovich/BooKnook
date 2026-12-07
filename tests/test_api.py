@@ -363,7 +363,7 @@ def test_api_shelf_wanted_predicted_month_uses_book_detail_progress_not_elapsed_
     monkeypatch.setattr(
         library_check,
         "fetch_reading_sessions_for_book",
-        lambda *a, **k: [{"startTime": "2026-01-19T00:00:00Z", "endProgress": 90.0}],
+        lambda *a, **k: [{"id": 901, "startTime": "2026-01-19T00:00:00Z", "endProgress": 90.0}],
     )
     detail = client.get(f"/api/book/{reading_entry.id}", params={"today": "2026-01-20"})
     assert detail.status_code == 200
@@ -556,6 +556,39 @@ def test_api_cannot_remove_finished_entry(client):
     conn = models.get_connection()
     assert models.get_tbr_entry(conn, entry.id) is not None
     conn.close()
+
+
+def test_api_removes_an_abandoned_entry(client):
+    user = _logged_in_client(client)
+    conn = models.get_connection()
+    book = models.create_book(conn, title="Dune")
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    models.set_tbr_entry_status(conn, entry.id, "abandoned", "2026-01-01T00:00:00+00:00")
+    conn.close()
+
+    response = client.post(f"/api/tbr/{entry.id}/remove")
+
+    assert response.status_code == 204
+    conn = models.get_connection()
+    assert models.get_tbr_entry(conn, entry.id) is None
+    conn.close()
+
+
+def test_api_home_shows_abandoned_shelf_only_when_it_has_books(client):
+    user = _logged_in_client(client)
+    assert [s["status"] for s in client.get("/api/home").json()["shelves"]] == ["reading", "wanted", "finished"]
+
+    conn = models.get_connection()
+    book = models.create_book(conn, title="Dune")
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    models.set_tbr_entry_status(conn, entry.id, "abandoned", "2026-01-01T00:00:00+00:00")
+    conn.close()
+
+    shelves = client.get("/api/home").json()["shelves"]
+    assert shelves[-1]["status"] == "abandoned"
+    assert shelves[-1]["label"] == "Abandoned"
+    assert [e["id"] for e in shelves[-1]["entries"]] == [entry.id]
+    assert client.get("/api/shelf/abandoned").status_code == 200
 
 
 def test_api_set_tbr_dates_requires_ownership(client):
@@ -941,57 +974,6 @@ def test_api_remove_session_log_entry_rejects_unknown_source(client):
     assert response.status_code == 422
 
 
-def test_api_group_duplicate_sessions_merges_a_burst(client):
-    user = _logged_in_client(client)
-    conn = models.get_connection()
-    book = models.create_book(conn, title="Dune")
-    entry = models.add_tbr_entry(conn, user.id, book.id, status="finished")
-    models.add_cached_reading_sessions(
-        conn,
-        entry.id,
-        "AUDIOBOOK",
-        [
-            {"id": 1, "startTime": "2026-08-26T06:12:25Z", "endTime": "2026-08-26T06:17:25Z", "durationSeconds": 300},
-            {"id": 2, "startTime": "2026-08-26T06:12:25Z", "endTime": "2026-08-26T06:22:25Z", "durationSeconds": 300},
-        ],
-    )
-    conn.close()
-
-    response = client.post(f"/api/tbr/{entry.id}/sessions/group")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert len(body) == 1
-    assert body[0]["duration_seconds"] == 600
-    conn = models.get_connection()
-    assert len(models.list_cached_reading_sessions(conn, entry.id, "AUDIOBOOK")) == 1
-    conn.close()
-
-
-def test_api_group_duplicate_sessions_rejects_non_finished_entry(client):
-    user = _logged_in_client(client)
-    conn = models.get_connection()
-    book = models.create_book(conn, title="Dune")
-    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
-    models.add_cached_reading_sessions(
-        conn,
-        entry.id,
-        "AUDIOBOOK",
-        [
-            {"id": 1, "startTime": "2026-08-26T06:12:25Z", "endTime": "2026-08-26T06:17:25Z", "durationSeconds": 300},
-            {"id": 2, "startTime": "2026-08-26T06:12:25Z", "endTime": "2026-08-26T06:22:25Z", "durationSeconds": 300},
-        ],
-    )
-    conn.close()
-
-    response = client.post(f"/api/tbr/{entry.id}/sessions/group")
-
-    assert response.status_code == 400
-    conn = models.get_connection()
-    assert len(models.list_cached_reading_sessions(conn, entry.id, "AUDIOBOOK")) == 2  # untouched
-    conn.close()
-
-
 def test_api_group_duplicate_sessions_requires_ownership(client):
     owner = _make_user("Owner")
     conn = models.get_connection()
@@ -1153,6 +1135,7 @@ def test_api_book_detail_includes_tiles_and_burndown(client, monkeypatch):
         "fetch_reading_sessions_for_book",
         lambda base_url, token, book_id: [
             {
+                "id": 906,
                 "startTime": "2026-01-01T10:00:00Z",
                 "endProgress": 10.0,
                 "progressDelta": 10.0,
@@ -1194,6 +1177,7 @@ def test_api_book_detail_does_not_fall_back_to_audiobook_progress_percent_when_u
         "fetch_reading_sessions_for_book",
         lambda base_url, token, book_id: [
             {
+                "id": 921,
                 "bookType": "AUDIOBOOK",
                 "startTime": "2026-01-01T10:00:00Z",
                 "endProgress": None,
@@ -1233,6 +1217,7 @@ def test_api_book_detail_includes_paired_audiobook_stats(client, monkeypatch):
         if book_id == 42:
             return [
                 {
+                    "id": 907,
                     "startTime": "2026-01-01T10:00:00Z",
                     "endProgress": 10.0,
                     "progressDelta": 10.0,
@@ -1242,6 +1227,7 @@ def test_api_book_detail_includes_paired_audiobook_stats(client, monkeypatch):
         assert book_id == 99
         return [
             {
+                "id": 922,
                 "bookType": "AUDIOBOOK",
                 "startTime": "2026-01-02T10:00:00Z",
                 "endProgress": None,
@@ -1289,9 +1275,9 @@ def test_api_book_detail_burndown_merges_sessions_across_linked_editions(client,
 
     def fake_sessions(base_url, token, book_id):
         if book_id == 42:
-            return [{"startTime": "2026-01-01T10:00:00Z", "endProgress": 10.0, "progressDelta": 10.0, "durationSeconds": 600}]
+            return [{"id": 902, "startTime": "2026-01-01T10:00:00Z", "endProgress": 10.0, "progressDelta": 10.0, "durationSeconds": 600}]
         assert book_id == 99
-        return [{"startTime": "2026-01-02T10:00:00Z", "endProgress": 25.0, "progressDelta": 25.0, "durationSeconds": 600}]
+        return [{"id": 903, "startTime": "2026-01-02T10:00:00Z", "endProgress": 25.0, "progressDelta": 25.0, "durationSeconds": 600}]
 
     monkeypatch.setattr(grimmory_auth, "get_valid_access_token", lambda conn, u: "access-token")
     monkeypatch.setattr(library_check, "fetch_reading_sessions_for_book", fake_sessions)
@@ -1328,6 +1314,7 @@ def test_api_book_detail_derives_started_at_from_earliest_of_any_linked_edition(
         if book_id == 42:  # ebook: opened later
             return [
                 {
+                    "id": 908,
                     "startTime": "2026-08-24T10:00:00Z",
                     "endProgress": 40.0,
                     "progressDelta": 40.0,
@@ -1337,6 +1324,7 @@ def test_api_book_detail_derives_started_at_from_earliest_of_any_linked_edition(
         assert book_id == 99  # audiobook: started first
         return [
             {
+                "id": 923,
                 "bookType": "AUDIOBOOK",
                 "startTime": "2026-08-21T08:00:00Z",
                 "endProgress": None,
@@ -1487,7 +1475,7 @@ def test_api_stats_caches_session_fetches_within_ttl(client, monkeypatch):
         nonlocal call_count
         call_count += 1
         return [
-            {"startTime": f"{year}-06-01T10:00:00Z", "endProgress": 10.0, "progressDelta": 10.0, "durationSeconds": 600}
+            {"id": 904, "startTime": f"{year}-06-01T10:00:00Z", "endProgress": 10.0, "progressDelta": 10.0, "durationSeconds": 600}
         ]
 
     monkeypatch.setattr(library_check, "fetch_reading_sessions_for_book", fake_sessions)
@@ -1520,7 +1508,7 @@ def test_api_stats_refetches_sessions_after_ttl_expires(client, monkeypatch):
         nonlocal call_count
         call_count += 1
         return [
-            {"startTime": f"{year}-06-01T10:00:00Z", "endProgress": 10.0, "progressDelta": 10.0, "durationSeconds": 600}
+            {"id": 905, "startTime": f"{year}-06-01T10:00:00Z", "endProgress": 10.0, "progressDelta": 10.0, "durationSeconds": 600}
         ]
 
     monkeypatch.setattr(library_check, "fetch_reading_sessions_for_book", fake_sessions)

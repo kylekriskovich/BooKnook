@@ -19,8 +19,6 @@ from app.models import (
     get_linked_editions_for_ebook,
     get_physical_reading_session,
     get_tbr_entry,
-    group_duplicate_reading_sessions,
-    list_cached_reading_sessions,
     list_physical_reading_sessions,
     list_tbr_entries_with_books,
     remove_tbr_entry,
@@ -102,7 +100,7 @@ def api_book_detail(
         if entry.book.grimmory_book_id:
             try:
                 sessions = library_check.get_or_fetch_reading_sessions(
-                    db_connection, entry.id, entry.status, "EBOOK", base_url, access_token,
+                    db_connection, entry.id, entry.status, library_check.main_book_type(entry.book), base_url, access_token,
                     entry.book.grimmory_book_id,
                 )
             except GrimmoryError:
@@ -218,7 +216,9 @@ def api_remove_from_tbr(
     db_connection: sqlite3.Connection = Depends(get_db),
 ):
     entry = get_tbr_entry(db_connection, entry_id)
-    if entry and entry.user_id == user.id and entry.status == "wanted":
+    if entry and entry.user_id == user.id and entry.status == "abandoned":
+        remove_tbr_entry(db_connection, entry_id)  # sync never re-imports an abandoned book
+    elif entry and entry.user_id == user.id and entry.status == "wanted":
         # Unassign from Grimmory's Want to Read shelf too, or the next sync's additive shelf-pull
         # (library_check.sync_user_reading_status pass 3) recreates this entry from the shelf.
         base_url = os.environ.get(grimmory_auth.GRIMMORY_BASE_URL_ENV)
@@ -394,7 +394,7 @@ def _session_log_for_entry(
 ) -> list[schemas.SessionLogEntryOut]:
     rows: list[schemas.SessionLogEntryOut] = []
     for book_type, source in (("EBOOK", "ebook"), ("AUDIOBOOK", "audiobook")):
-        for s in list_cached_reading_sessions(db_connection, entry_id, book_type):
+        for s in library_check.stored_reading_sessions(db_connection, entry_id, book_type):
             pages = stat_tiles.session_page_delta(s, page_count) if source == "ebook" else None
             rows.append(
                 schemas.SessionLogEntryOut(
@@ -454,20 +454,3 @@ def api_remove_session_log_entry(
         # future resync (models.add_cached_reading_sessions never touches an existing row).
         soft_delete_cached_reading_session(db_connection, entry_id, session_id, source.upper())
     return Response(status_code=204)
-
-
-@router.post("/api/tbr/{entry_id}/sessions/group", response_model=list[schemas.SessionLogEntryOut])
-def api_group_duplicate_sessions(
-    entry_id: int,
-    entry: TBREntry = Depends(owned_entry),
-    db_connection: sqlite3.Connection = Depends(get_db),
-):
-    # Restricted to "finished" entries only - a still-"reading" book can have a burst split across
-    # multiple live fetches (get_or_fetch_reading_sessions keeps upserting new session ids as they
-    # arrive), so merging mid-stream risks collapsing an incomplete stretch. "Finished" never
-    # fetches again, so whatever's cached is permanently the final, complete picture.
-    if entry.status != "finished":
-        raise HTTPException(status_code=400, detail="Only finished books can be grouped")
-    group_duplicate_reading_sessions(db_connection, entry_id)
-    book = get_book(db_connection, entry.book_id)
-    return _session_log_for_entry(db_connection, entry_id, book.page_count if book else None)

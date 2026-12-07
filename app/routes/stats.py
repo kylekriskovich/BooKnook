@@ -60,7 +60,7 @@ def _fetch_sessions_by_entry_id(db_connection, user: User, entries: list) -> dic
         if access_token is not None and entry.book.grimmory_book_id:
             try:
                 sessions = library_check.get_or_fetch_reading_sessions(
-                    db_connection, entry.id, entry.status, "EBOOK", base_url, access_token,
+                    db_connection, entry.id, entry.status, library_check.main_book_type(entry.book), base_url, access_token,
                     entry.book.grimmory_book_id,
                 )
             except GrimmoryError:
@@ -93,7 +93,7 @@ def _fetch_stats_page_sessions(db_connection, user: User, entries: list) -> dict
             if entry.book.grimmory_book_id:
                 try:
                     ebook_sessions = library_check.get_or_fetch_reading_sessions(
-                        db_connection, entry.id, entry.status, "EBOOK", base_url, access_token,
+                        db_connection, entry.id, entry.status, library_check.main_book_type(entry.book), base_url, access_token,
                         entry.book.grimmory_book_id,
                     )
                 except GrimmoryError:

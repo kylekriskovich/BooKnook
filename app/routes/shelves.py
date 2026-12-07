@@ -39,7 +39,7 @@ def _tbr_entries_for_user(db_connection, user_id: int):
     return entries
 
 
-SHELF_STATUSES = ("reading", "wanted", "finished")
+SHELF_STATUSES = ("reading", "wanted", "finished", "abandoned")
 
 
 def _shelf_label(status: str, year: int) -> str:
@@ -47,6 +47,7 @@ def _shelf_label(status: str, year: int) -> str:
         "reading": "Currently Reading",
         "wanted": "To Be Read",
         "finished": f"Finished in {year}",
+        "abandoned": "Abandoned",
     }[status]
 
 
@@ -72,7 +73,7 @@ def _entries_for_shelf(entries, status: str, year: int):
 
 def _shelves_for_user(db_connection, user_id: int, year: int):
     entries = _tbr_entries_for_user(db_connection, user_id)
-    return [
+    shelves = [
         {
             "status": status,
             "label": _shelf_label(status, year),
@@ -80,6 +81,8 @@ def _shelves_for_user(db_connection, user_id: int, year: int):
         }
         for status in SHELF_STATUSES
     ]
+    # Abandoned only shows on Home while it holds something.
+    return [s for s in shelves if s["status"] != "abandoned" or s["entries"]]
 
 
 # --- home / shelves ---

@@ -1090,22 +1090,55 @@ def test_sync_never_downgrades_finished_entry(conn, monkeypatch):
     assert updated.status == "finished"
 
 
-def test_sync_removes_reading_entry_when_abandoned(conn, monkeypatch):
+def test_sync_moves_reading_entry_to_abandoned_keeping_sessions(conn, monkeypatch):
     user = models.get_or_create_user(conn, "alice")
     book = models.create_book(conn, title="Dune", author="Frank Herbert", isbn="9780441172719")
-    models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    models.add_physical_reading_session(conn, entry.id, "2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z", 0, 40)
     _fake_books_client([_grimmory_book(read_status="ABANDONED")], monkeypatch)
 
     library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
 
-    assert models.list_tbr_entries_with_books(conn, user.id) == []
+    updated = models.get_tbr_entry(conn, entry.id)
+    assert updated.status == "abandoned"
+    assert updated.finished_at is not None  # when it was abandoned: the end of its calendar span
+    assert len(models.list_physical_reading_sessions(conn, entry.id)) == 1
 
 
-def test_sync_removes_reading_entry_when_wont_read(conn, monkeypatch):
+def test_sync_treats_wont_read_as_abandoned(conn, monkeypatch):
     user = models.get_or_create_user(conn, "alice")
     book = models.create_book(conn, title="Dune", author="Frank Herbert", isbn="9780441172719")
-    models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
     _fake_books_client([_grimmory_book(read_status="WONT_READ")], monkeypatch)
+
+    library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
+
+    assert models.get_tbr_entry(conn, entry.id).status == "abandoned"
+
+
+def test_sync_abandoned_entry_returns_to_reading_when_resumed(conn, monkeypatch):
+    user = models.get_or_create_user(conn, "alice")
+    book = models.create_book(conn, title="Dune", author="Frank Herbert", isbn="9780441172719")
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    _fake_books_client([_grimmory_book(read_status="ABANDONED")], monkeypatch)
+    library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
+
+    _fake_books_client([_grimmory_book(read_status="READING")], monkeypatch)
+    library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
+
+    updated = models.get_tbr_entry(conn, entry.id)
+    assert updated.status == "reading"
+    assert updated.finished_at is None
+    assert len(models.list_tbr_entries_with_books(conn, user.id)) == 1
+
+
+def test_sync_never_reimports_an_abandoned_book_removed_by_hand(conn, monkeypatch):
+    user = models.get_or_create_user(conn, "alice")
+    book = models.create_book(conn, title="Dune", author="Frank Herbert", isbn="9780441172719")
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    _fake_books_client([_grimmory_book(read_status="ABANDONED")], monkeypatch)
+    library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
+    models.remove_tbr_entry(conn, entry.id)
 
     library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
 
@@ -1134,24 +1167,6 @@ def test_sync_leaves_reading_entry_alone_on_paused(conn, monkeypatch):
     models.add_tbr_entry(conn, user.id, book.id, status="reading")
     _fake_books_client([_grimmory_book(read_status="PAUSED")], monkeypatch)
 
-    library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
-
-    entries = models.list_tbr_entries_with_books(conn, user.id)
-    assert len(entries) == 1
-    assert entries[0].status == "reading"
-
-
-def test_sync_abandoned_book_can_be_reimported_after_resuming(conn, monkeypatch):
-    # Once removed, it's unmatched again — if picked back up and finished/reading again later,
-    # the import pass (not the update pass) naturally re-adds it. Not a one-way trip.
-    user = models.get_or_create_user(conn, "alice")
-    book = models.create_book(conn, title="Dune", author="Frank Herbert", isbn="9780441172719")
-    models.add_tbr_entry(conn, user.id, book.id, status="reading")
-    _fake_books_client([_grimmory_book(read_status="ABANDONED")], monkeypatch)
-    library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
-    assert models.list_tbr_entries_with_books(conn, user.id) == []
-
-    _fake_books_client([_grimmory_book(read_status="READING")], monkeypatch)
     library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
 
     entries = models.list_tbr_entries_with_books(conn, user.id)

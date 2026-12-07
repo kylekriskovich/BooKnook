@@ -785,7 +785,8 @@ def list_cached_reading_sessions(
 
 
 # Function Name: soft_delete_cached_reading_session
-# Description: Hides one Grimmory session from every read; the row stays so a resync can't re-add it.
+# Description: Hides a Grimmory session, with any fragments sharing its start time (they show as
+#   one merged session); rows stay so a resync can't re-add them.
 # Parameters:
 # - db_connection: Database connection.
 # - entry_id (int): Local TBR entry id.
@@ -798,9 +799,12 @@ def soft_delete_cached_reading_session(
     db_connection.execute(
         """
         UPDATE reading_sessions SET deleted_at = datetime('now')
-        WHERE entry_id = ? AND grimmory_session_id = ? AND source = ?
+        WHERE entry_id = ? AND source = ? AND deleted_at IS NULL AND start_time = (
+            SELECT start_time FROM reading_sessions
+            WHERE entry_id = ? AND source = ? AND grimmory_session_id = ?
+        )
         """,
-        (entry_id, grimmory_session_id, book_type.lower()),
+        (entry_id, book_type.lower(), entry_id, book_type.lower(), grimmory_session_id),
     )
     db_connection.commit()
 
@@ -839,54 +843,6 @@ def mark_session_cache_final(db_connection: sqlite3.Connection, entry_id: int, b
         (book_type, entry_id),
     )
     db_connection.commit()
-
-
-# Function Name: group_duplicate_reading_sessions
-# Description: Merges sessions that share an identical start_time within the same book_type -
-#   a confirmed Grimmory bug (see library_check.py's AUDIOBOOKS_ENABLED comment) that fragments
-#   one real listening/reading stretch into many rows, all stamped with the stretch's original
-#   start instead of their own. Each burst collapses into its latest-ending row (duration_seconds
-#   and progress_delta summed across the group - preserves total time exactly, only reduces row
-#   count), the rest hard-deleted. Manual/explicit only, never run automatically as part of
-#   import - see app/routes/books.py's api_group_duplicate_sessions for why this is restricted to
-#   "finished" entries only.
-# Parameters:
-# - db_connection: Database connection.
-# - entry_id (int): Local TBR entry id.
-# Returns: Number of rows removed (int)
-def group_duplicate_reading_sessions(db_connection: sqlite3.Connection, entry_id: int) -> int:
-    rows = db_connection.execute(
-        """
-        SELECT id, source, start_time, end_time, duration_seconds, progress_delta
-        FROM reading_sessions
-        WHERE entry_id = ? AND source != 'physical' AND deleted_at IS NULL
-        """,
-        (entry_id,),
-    ).fetchall()
-
-    groups: dict[tuple[str, str], list[sqlite3.Row]] = {}
-    for row in rows:
-        groups.setdefault((row["source"], row["start_time"]), []).append(row)
-
-    removed_ids: list[int] = []
-    for group in groups.values():
-        if len(group) < 2:
-            continue
-        survivor = max(group, key=lambda r: r["end_time"] or "")
-        total_duration = sum(r["duration_seconds"] or 0 for r in group)
-        total_delta = sum(r["progress_delta"] or 0 for r in group) or None
-        db_connection.execute(
-            "UPDATE reading_sessions SET duration_seconds = ?, progress_delta = ? WHERE id = ?",
-            (total_duration, total_delta, survivor["id"]),
-        )
-        removed_ids += [r["id"] for r in group if r["id"] != survivor["id"]]
-
-    if removed_ids:
-        db_connection.executemany(
-            "DELETE FROM reading_sessions WHERE id = ?", [(i,) for i in removed_ids]
-        )
-    db_connection.commit()
-    return len(removed_ids)
 
 
 # --- library_catalog / library_sync_state ---

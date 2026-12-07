@@ -8,7 +8,7 @@ from typing import Iterable, Optional
 
 from rapidfuzz import fuzz
 
-from app.sources.grimmory import auth as grimmory_auth
+from app.sources.grimmory import adapter, auth as grimmory_auth
 from app.dates import parse_instant
 from app.sources.grimmory.api import (
     assign_book_shelves,
@@ -97,11 +97,6 @@ TITLE_MATCH_THRESHOLD = 90
 AUTHOR_MATCH_THRESHOLD = 80
 TITLE_ONLY_MATCH_THRESHOLD = 95
 
-# Grimmory ReadStatus values that map onto our finished/reading shelves. UNREAD/PAUSED/UNSET leave
-# the entry's status untouched (ambiguous); WONT_READ/ABANDONED actively remove a "reading" entry.
-FINISHED_READ_STATUSES = {"READ"}
-READING_READ_STATUSES = {"READING", "RE_READING", "PARTIALLY_READ"}
-ABANDONED_READ_STATUSES = {"WONT_READ", "ABANDONED"}
 
 # Off for now - Grimmory's audiobook session/progress gaps caused duplicate entries/broken stats.
 # Every branch gates on format=="AUDIOBOOK", so re-enabling is safe.
@@ -316,9 +311,8 @@ def find_owning_book_id(
 # - base_url (str): Grimmory base URL.
 # - access_token (str): The calling user's own access token.
 # - grimmory_book_id (int): Grimmory's own id for this edition.
-# Returns: Raw Grimmory-shaped session dicts (list[dict]). Raises GrimmoryError exactly
-#   like fetch_reading_sessions_for_book when a live fetch is needed and fails - callers keep
-#   their existing try/except pattern unchanged.
+# Returns: The stored sessions after any fetch (stored_reading_sessions). Raises GrimmoryError
+#   when a live fetch is needed and fails.
 def get_or_fetch_reading_sessions(
     db_connection,
     entry_id: int,
@@ -328,13 +322,23 @@ def get_or_fetch_reading_sessions(
     access_token: str,
     grimmory_book_id: int,
 ) -> list[dict]:
-    if entry_status == "finished" and is_session_cache_final(db_connection, entry_id, book_type):
-        return list_cached_reading_sessions(db_connection, entry_id, book_type)
-    sessions = fetch_reading_sessions_for_book(base_url, access_token, grimmory_book_id)
-    add_cached_reading_sessions(db_connection, entry_id, book_type, sessions)
-    if entry_status == "finished" and _finish_has_settled(db_connection, entry_id):
-        mark_session_cache_final(db_connection, entry_id, book_type)
-    return sessions
+    if not (entry_status == "finished" and is_session_cache_final(db_connection, entry_id, book_type)):
+        sessions = fetch_reading_sessions_for_book(base_url, access_token, grimmory_book_id)
+        add_cached_reading_sessions(db_connection, entry_id, book_type, sessions)
+        if entry_status == "finished" and _finish_has_settled(db_connection, entry_id):
+            mark_session_cache_final(db_connection, entry_id, book_type)
+    return stored_reading_sessions(db_connection, entry_id, book_type)
+
+
+def main_book_type(book: Book) -> str:
+    """Session type of a book's main edition: "AUDIOBOOK" only for an audiobook-only book."""
+    return "AUDIOBOOK" if book.format == "AUDIOBOOK" else "EBOOK"
+
+
+def stored_reading_sessions(db_connection, entry_id: int, book_type: str) -> list[dict]:
+    """An edition's stored Grimmory sessions as BooKnook uses them: hidden ones left out,
+    fragments merged (adapter.merge_fragments)."""
+    return adapter.merge_fragments(list_cached_reading_sessions(db_connection, entry_id, book_type))
 
 
 # Devices can push their last sessions to Grimmory after the finish is recorded - don't lock the
@@ -358,17 +362,13 @@ def _finish_has_settled(db_connection, entry_id: int) -> bool:
     return datetime.now(timezone.utc) - finished >= SESSION_CACHE_SETTLE_PERIOD
 
 # Function Name: _target_status
-# Description: Determines the shelf a Grimmory book belongs on, based on its readStatus.
+# Description: The shelf a Grimmory book should put an entry on when importing or upgrading it.
 # Parameters:
 # - book (dict): Raw Grimmory book payload.
-# Returns: "finished", "reading", or None if readStatus doesn't map to either shelf.
+# Returns: "finished", "reading", or None (abandoned books are never imported).
 def _target_status(book: dict) -> Optional[str]:
-    read_status = book.get("readStatus")
-    if read_status in FINISHED_READ_STATUSES:
-        return "finished"
-    if read_status in READING_READ_STATUSES:
-        return "reading"
-    return None
+    target = adapter.target_status(book)
+    return target if target in ("finished", "reading") else None
 
 # Function Name: _sync_book_metadata
 # Description: Refreshes page_count/rating/grimmory_id/format/audiobook progress from Grimmory's
@@ -416,10 +416,10 @@ def _apply_status(
 ) -> bool:
     # Never downgrades an already reading/finished entry back toward wanted.
     if target_status == "finished" and current_status != "finished":
-        finished_at = book.get("dateFinished") or datetime.now(timezone.utc).isoformat()
+        finished_at = adapter.finished_at(book, datetime.now(timezone.utc).isoformat())
         set_tbr_entry_status(db_connection, entry_id, "finished", finished_at)
         return True
-    elif target_status == "reading" and current_status == "wanted":
+    elif target_status == "reading" and current_status in ("wanted", "abandoned"):
         set_tbr_entry_status(db_connection, entry_id, "reading")
         if current_started_at is None:
             # Best-effort "whenever we synced" - only set when absent so a manual correction via
@@ -683,11 +683,12 @@ def sync_user_reading_status(
             idx = next(i for i, catalog_entry in enumerate(catalog) if catalog_entry is match)
         matched_indices.add(idx)
         book = books[idx]
-        # Explicit abandon/won't-read removes a "reading" entry outright - not a one-way trip, the
-        # import pass below re-adds it if picked back up later.
-        if entry.status == "reading" and book.get("readStatus") in ABANDONED_READ_STATUSES:
-            remove_tbr_entry(db_connection, entry.id)
-            continue
+        # Abandoned in Grimmory: moves to the Abandoned shelf, keeping its sessions and dates.
+        if entry.status == "reading" and adapter.target_status(book) == "abandoned":
+            # finished_at holds when it was abandoned: the end of its calendar span.
+            set_tbr_entry_status(
+                db_connection, entry.id, "abandoned", datetime.now(timezone.utc).isoformat()
+            )
         _sync_book_metadata(db_connection, entry.book.id, entry.id, book)
         target = _target_status(book)
         if target is not None:

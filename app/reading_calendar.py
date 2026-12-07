@@ -32,12 +32,12 @@ class BookSpan:
 #   app.dates.DEFAULT_ZONE.
 # Returns: BookSpan covering the entry's active date range, or None if it can't be placed.
 def _book_span(entry: TBREntryDetail, today: date, zone: Optional[ZoneInfo] = None) -> Optional[BookSpan]:
-    if entry.status not in ("reading", "finished") or not entry.started_at:
+    if entry.status not in ("reading", "finished", "abandoned") or not entry.started_at:
         return None
     start = instant_to_local_date(entry.started_at, zone)
     if start is None:
         return None
-    if entry.status == "finished":
+    if entry.status in ("finished", "abandoned"):
         end = instant_to_local_date(entry.finished_at, zone) if entry.finished_at else start
         if end is None:
             end = start
