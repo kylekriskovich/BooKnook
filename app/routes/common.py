@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from app import schemas
 from app.domain import pace as pace_domain
+from app.domain.ledger import LedgerDay
 from app.models import get_audiobook_pairings, list_daily_reading, search_library_catalog
 
 def _catalog_matches_to_search_results(catalog_matches) -> list[schemas.SearchResultOut]:
@@ -37,9 +38,17 @@ def _to_book_out(book) -> schemas.BookOut:
     )
 
 
+def ledger_days(db_connection, user) -> list[LedgerDay]:
+    """The reader's stored ledger rows, every book."""
+    return [
+        LedgerDay(date.fromisoformat(r["day"]), r["pages"], r["seconds"], bool(r["estimated"]))
+        for r in list_daily_reading(db_connection, user.id)
+    ]
+
+
 def user_pace(db_connection, user, today: date) -> Optional[pace_domain.Pace]:
     """The reader's pace over their chosen window (Settings), from the stored ledger."""
-    days = [(date.fromisoformat(r["day"]), r["pages"]) for r in list_daily_reading(db_connection, user.id)]
+    days = [(d.day, d.pages) for d in ledger_days(db_connection, user)]
     return pace_domain.pace(days, user.pace_window, today)
 
 

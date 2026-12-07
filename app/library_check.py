@@ -11,7 +11,7 @@ from rapidfuzz import fuzz
 
 from app.sources.grimmory import adapter, auth as grimmory_auth
 from app import stat_tiles
-from app.dates import instant_to_local_date
+from app.dates import instant_to_local_date, today_local
 from app.domain import ledger
 from app.dates import parse_instant
 from app.sources.grimmory.api import (
@@ -406,6 +406,7 @@ def recompute_entry(db_connection, entry_id: int, entry=None) -> None:
         entry, [sessions.main, sessions.physical, sessions.audiobook], [None, None, audiobook_fallback]
     )
     set_tbr_entry_reading_progress_percent(db_connection, entry.id, progress)
+    entry.reading_progress_percent = progress
     replace_daily_reading(db_connection, entry.id, entry_ledger(db_connection, entry, sessions))
 
 
@@ -431,12 +432,15 @@ def book_length(entry) -> Optional[int]:
 def entry_ledger(db_connection, entry, sessions: "EntrySessions") -> list:
     if entry.status == "wanted":
         return []
-    span = None
-    if entry.status == "finished" and entry.started_at and entry.finished_at:
-        start = instant_to_local_date(entry.started_at)
-        end = instant_to_local_date(entry.finished_at)
-        if start and end and end >= start:
-            span = (start, end)
+    span, span_percent = None, None
+    start = instant_to_local_date(entry.started_at) if entry.started_at else None
+    if entry.status == "reading":
+        end, span_percent = today_local(), entry.reading_progress_percent
+    else:  # finished, or abandoned (finished_at holds when)
+        end = instant_to_local_date(entry.finished_at) if entry.finished_at else None
+        span_percent = 100.0 if entry.status == "finished" else None
+    if start and end and end >= start:
+        span = (start, end)
     return ledger.build(
         sessions.main,
         sessions.audiobook,
@@ -445,6 +449,7 @@ def entry_ledger(db_connection, entry, sessions: "EntrySessions") -> list:
         main_is_audiobook=main_book_type(entry.book) == "AUDIOBOOK",
         audio_snapshots=list_audiobook_progress_snapshots(db_connection, entry.id),
         span=span,
+        span_percent=span_percent,
     )
 
 

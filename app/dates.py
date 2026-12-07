@@ -75,7 +75,7 @@ def instant_to_local_date(instant_str: Optional[str], zone: Optional[ZoneInfo] =
 # - days: Dates to scan — order and duplicates don't matter, sorted/deduplicated internally.
 # Returns: Length of the longest consecutive run (int), 0 if `days` is empty.
 def longest_consecutive_run(days) -> int:
-    # Shared by stat_tiles' "Best Streak" tile and reading_calendar.best_streak.
+    # Shared by every streak tile in stat_tiles.
     ordered = sorted(set(days))
     if not ordered:
         return 0

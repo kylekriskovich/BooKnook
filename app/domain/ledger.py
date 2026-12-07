@@ -18,6 +18,11 @@ class LedgerDay:
     seconds: int  # time spent, any edition
     estimated: bool = False  # spread over the span: the book has no usable sessions
 
+    @property
+    def read(self) -> bool:
+        """A reading day: pages gained, or a day in the span of a book without sessions."""
+        return self.pages > 0 or self.estimated
+
 
 @dataclass
 class _Point:
@@ -77,7 +82,9 @@ def audiobook_positions(sessions: list[dict], snapshots: list[tuple[str, float]]
 # - length (Optional[int]): Book length in pages (physical count if owned, else page_count).
 # - main_is_audiobook (bool): The main edition is an audiobook.
 # - audio_snapshots (list[tuple[str, float]]): Audiobook % snapshots for audiobook positions.
-# - span (Optional[tuple[date, date]]): started..finished, for a finished book with no usable sessions.
+# - span (Optional[tuple[date, date]]): started..finished (or ..today), used when no session gains pages.
+# - span_percent (Optional[float]): How much of the book the span covers (100 when finished); None
+#   when unknown, which still marks the span's days as read, with no pages.
 # - zone (Optional[ZoneInfo]): Zone for day boundaries; defaults to app.dates.DEFAULT_ZONE.
 # Returns: list[LedgerDay] sorted by day, days with neither pages nor time left out.
 def build(
@@ -88,6 +95,7 @@ def build(
     main_is_audiobook: bool = False,
     audio_snapshots: Optional[list[tuple[str, float]]] = None,
     span: Optional[tuple[date, date]] = None,
+    span_percent: Optional[float] = None,
     zone: Optional[ZoneInfo] = None,
 ) -> list[LedgerDay]:
     snapshots = audio_snapshots or []
@@ -129,14 +137,14 @@ def build(
         row.pages += gained / 100 * length if length else 0.0
         row.seconds += p.seconds
 
-    if not any(r.pages for r in days.values()) and span and length:
+    if not any(r.pages for r in days.values()) and span:
         start, end = span
         count = (end - start).days + 1
-        if count > 0:
-            for offset in range(count):
-                d = start + timedelta(days=offset)
-                row = days.setdefault(d, LedgerDay(d, 0.0, 0))
-                row.pages = length / count
-                row.estimated = True
+        spread = (min(span_percent, 100.0) / 100 * length / count) if length and span_percent and count > 0 else 0.0
+        for offset in range(max(count, 0)):
+            d = start + timedelta(days=offset)
+            row = days.setdefault(d, LedgerDay(d, 0.0, 0))
+            row.pages = spread
+            row.estimated = True
 
-    return sorted((r for r in days.values() if r.pages > 0 or r.seconds > 0), key=lambda r: r.day)
+    return sorted((r for r in days.values() if r.read or r.seconds > 0), key=lambda r: r.day)

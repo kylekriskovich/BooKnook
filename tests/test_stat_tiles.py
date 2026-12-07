@@ -66,15 +66,15 @@ def test_no_sessions_finished_yields_days_to_complete():
     entry = _entry(status="finished", started_at="2026-01-01", finished_at="2026-01-11T00:00:00Z")
     tiles = stat_tiles.build_book_tiles(entry, [])
     # Inclusive day count: Jan 1 through Jan 11 is 11 calendar days, not a 10-day difference.
-    assert {"label": "Days to Complete", "value": "11d"} in tiles
+    assert {"label": "Days to Complete", "value": "11 days"} in tiles
 
 
 def test_days_to_complete_same_day_is_1_not_0():
-    # Regression test: started and finished on the same calendar day must show "1d", not "0d" —
+    # Regression test: started and finished on the same calendar day must show "1 day", not "0 days" —
     # the bug the user caught reading Animal Farm cover to cover in a single day (2026-07-29).
     entry = _entry(status="finished", started_at="2026-01-01", finished_at="2026-01-01T18:00:00Z")
     tiles = stat_tiles.build_book_tiles(entry, [])
-    assert {"label": "Days to Complete", "value": "1d"} in tiles
+    assert {"label": "Days to Complete", "value": "1 day"} in tiles
 
 
 def test_no_sessions_finished_with_finished_before_started_is_guarded():
@@ -90,7 +90,7 @@ def test_days_to_complete_is_not_duplicated_onto_the_listening_tab():
     entry = _entry(status="finished", started_at="2026-01-01", finished_at="2026-01-11T00:00:00Z")
     reading_tiles = stat_tiles.build_book_tiles(entry, [], is_audiobook=False)
     listening_tiles = stat_tiles.build_book_tiles(entry, [], is_audiobook=True)
-    assert {"label": "Days to Complete", "value": "11d"} in reading_tiles
+    assert {"label": "Days to Complete", "value": "11 days"} in reading_tiles
     assert not any(t["label"] == "Days to Complete" for t in listening_tiles)
 
 
@@ -522,12 +522,12 @@ _YEAR_WINDOW = (dt.date(2026, 1, 1), dt.date(2026, 12, 31))
 
 
 def test_build_collection_tiles_empty_entries_shows_zero_finished_only():
-    assert stat_tiles.build_collection_tiles([], *_YEAR_WINDOW) == [{"label": "Books finished", "value": "0"}]
+    assert stat_tiles.build_collection_tiles([]) == [{"label": "Books finished", "value": "0"}]
 
 
 def test_build_collection_tiles_books_finished_count():
     entries = [_finished_entry(1, "A"), _finished_entry(2, "B")]
-    tiles = stat_tiles.build_collection_tiles(entries, *_YEAR_WINDOW)
+    tiles = stat_tiles.build_collection_tiles(entries)
     assert {"label": "Books finished", "value": "2"} in tiles
 
 
@@ -538,9 +538,8 @@ def test_build_collection_tiles_pages_and_longest_shortest():
         _finished_entry(1, "Short Book", page_count=100, started_at="2026-01-01", finished_at="2026-01-05T00:00:00Z"),
         _finished_entry(2, "Long Book", page_count=300, started_at="2026-01-10", finished_at="2026-01-15T00:00:00Z"),
     ]
-    tiles = stat_tiles.build_collection_tiles(entries, *_YEAR_WINDOW)
+    tiles = stat_tiles.build_collection_tiles(entries)
     by_label = {t["label"]: t for t in tiles}
-    assert by_label["Total pages read"]["value"] == "400"
     assert by_label["Avg book length"]["value"] == "200"
     assert by_label["Longest book"]["value"] == "300"
     assert by_label["Longest book"]["sub"] == "Long Book"
@@ -552,7 +551,7 @@ def test_build_collection_tiles_avg_pages_read_omitted_without_session_data():
     # No sessions_by_entry_id passed - the caller has no session data (e.g. no Grimmory base URL
     # configured), so "Avg pages read" is skipped rather than shown as 0 or reusing "Avg book length".
     entries = [_finished_entry(1, "A", page_count=100, started_at="2026-01-01", finished_at="2026-01-05T00:00:00Z")]
-    tiles = stat_tiles.build_collection_tiles(entries, *_YEAR_WINDOW)
+    tiles = stat_tiles.build_collection_tiles(entries)
     assert not any(t["label"] == "Avg pages read" for t in tiles)
 
 
@@ -567,20 +566,9 @@ def test_build_collection_tiles_avg_pages_read_averages_every_session_across_ent
         1: [{"progressDelta": 20, "pageDelta": 40}, {"progressDelta": 30, "pageDelta": 60}],
         2: [{"progressDelta": 50, "pageDelta": 100}],
     }
-    tiles = stat_tiles.build_collection_tiles(entries, *_YEAR_WINDOW, sessions_by_entry_id)
+    tiles = stat_tiles.build_collection_tiles(entries, sessions_by_entry_id)
     by_label = {t["label"]: t["value"] for t in tiles}
     assert by_label["Avg pages read"] == "67"
-
-
-def test_build_collection_tiles_prorates_pages_for_span_crossing_window_boundary():
-    # A book started 9 days before the window and finished on the window's first day - only 1 of
-    # its 10 reading days falls inside the window, so only 1/10 of its pages should count.
-    entries = [
-        _finished_entry(1, "A", page_count=1000, started_at="2025-12-23", finished_at="2026-01-01T00:00:00Z")
-    ]
-    tiles = stat_tiles.build_collection_tiles(entries, dt.date(2026, 1, 1), dt.date(2026, 1, 31))
-    by_label = {t["label"]: t["value"] for t in tiles}
-    assert by_label["Total pages read"] == "100"
 
 
 def test_build_collection_tiles_longest_shortest_show_real_unprorated_page_count():
@@ -589,32 +577,21 @@ def test_build_collection_tiles_longest_shortest_show_real_unprorated_page_count
     entries = [
         _finished_entry(1, "A", page_count=1000, started_at="2025-12-23", finished_at="2026-01-01T00:00:00Z")
     ]
-    tiles = stat_tiles.build_collection_tiles(entries, dt.date(2026, 1, 1), dt.date(2026, 1, 31))
+    tiles = stat_tiles.build_collection_tiles(entries)
     by_label = {t["label"]: t for t in tiles}
     assert by_label["Longest book"]["value"] == "1,000"
 
 
-def test_build_collection_tiles_pages_sum_skips_entries_missing_started_at():
-    # Can't prorate without a span - excluded from the sum, but Longest/Shortest (unprorated,
-    # no span needed) still shows it.
-    entries = [_finished_entry(1, "A", page_count=200, finished_at="2026-01-05T00:00:00Z")]
-    tiles = stat_tiles.build_collection_tiles(entries, *_YEAR_WINDOW)
-    labels = {t["label"] for t in tiles}
-    assert "Total pages read" not in labels
-    by_label = {t["label"]: t for t in tiles}
-    assert by_label["Longest book"]["value"] == "200"
-
-
 def test_build_collection_tiles_pages_tiles_omitted_when_no_book_has_page_count():
     entries = [_finished_entry(1, "A"), _finished_entry(2, "B")]
-    tiles = stat_tiles.build_collection_tiles(entries, *_YEAR_WINDOW)
+    tiles = stat_tiles.build_collection_tiles(entries)
     labels = {t["label"] for t in tiles}
     assert "Total pages read" not in labels
 
 
 def test_build_collection_tiles_avg_rating_skips_unrated():
     entries = [_finished_entry(1, "A", rating=4), _finished_entry(2, "B", rating=None)]
-    tiles = stat_tiles.build_collection_tiles(entries, *_YEAR_WINDOW)
+    tiles = stat_tiles.build_collection_tiles(entries)
     by_label = {t["label"]: t["value"] for t in tiles}
     assert by_label["Avg rating"] == "4.0"
 
@@ -623,16 +600,16 @@ def test_build_collection_tiles_finish_time_is_inclusive_day_count():
     # Regression test (moved from test_main.py's now-removed main._stat_tiles): started and
     # finished on the same calendar day must count as 1 day, not 0.
     entries = [_finished_entry(1, "A", started_at="2026-01-01", finished_at="2026-01-01T18:00:00Z")]
-    tiles = stat_tiles.build_collection_tiles(entries, *_YEAR_WINDOW)
+    tiles = stat_tiles.build_collection_tiles(entries)
     by_label = {t["label"]: t["value"] for t in tiles}
-    assert by_label["Avg finish time"] == "1d"
-    assert by_label["Fastest finish"] == "1d"
-    assert by_label["Slowest finish"] == "1d"
+    assert by_label["Avg finish time"] == "1 day"
+    assert by_label["Fastest finish"] == "1 day"
+    assert by_label["Slowest finish"] == "1 day"
 
 
 def test_build_collection_tiles_finish_time_skips_entries_missing_started_at():
     entries = [_finished_entry(1, "A", finished_at="2026-01-11T00:00:00Z")]
-    tiles = stat_tiles.build_collection_tiles(entries, *_YEAR_WINDOW)
+    tiles = stat_tiles.build_collection_tiles(entries)
     assert not any(t["label"] == "Avg finish time" for t in tiles)
 
 
@@ -647,7 +624,7 @@ def test_finish_time_and_days_to_complete_use_the_same_duration_math():
     book_days = next(
         t["value"] for t in stat_tiles.build_book_tiles(entry, []) if t["label"] == "Days to Complete"
     )
-    assert collection_days == "11d" == book_days
+    assert collection_days == "11 days" == book_days
 
 
 # --- reading_session_tiles ---
@@ -668,32 +645,6 @@ def test_reading_session_tiles_counts_and_sums_minutes():
     assert by_label["Total reading time"] == "1h"
 
 
-def test_reading_session_tiles_avg_per_month_counts_only_active_months():
-    # Two sessions in January (20 + 20 = 40 pages), one in March (30 pages) - average is over the
-    # 2 active months (40+30)/2 = 35, not divided by a fixed 12 or by the number of sessions.
-    sessions = [
-        (_session("2026-01-01", 0, 10, duration_seconds=0), 200),
-        (_session("2026-01-15", 10, 20, duration_seconds=0), 200),
-        (_session("2026-03-01", 20, 35, duration_seconds=0), 200),
-    ]
-    tiles = stat_tiles.reading_session_tiles(sessions)
-    by_label = {t["label"]: t["value"] for t in tiles}
-    assert by_label["Avg pages per month"] == "35"
-
-
-def test_reading_session_tiles_best_day_sums_same_day_sessions():
-    # Two sessions on the same day (10 + 15 = 25 pages) should outrank a single 20-page day.
-    sessions = [
-        (_session("2026-01-01", 0, 5, duration_seconds=0), 200),
-        (_session("2026-01-01", 5, 12.5, duration_seconds=0), 200),
-        (_session("2026-01-02", 0, 10, duration_seconds=0), 200),
-    ]
-    tiles = stat_tiles.reading_session_tiles(sessions)
-    by_label = {t["label"]: t for t in tiles}
-    assert by_label["Best day"]["value"] == "25 pages"
-    assert by_label["Best day"]["sub"] == "2026-01-01"
-
-
 def test_reading_session_tiles_largest_session_is_a_single_session_not_a_day_total():
     # Contrast with the best-day test above: this is the single biggest session, so the combined
     # same-day pair (5 + 7.5 = 12.5 each) loses to the one 20-page session on a different day.
@@ -705,7 +656,7 @@ def test_reading_session_tiles_largest_session_is_a_single_session_not_a_day_tot
     tiles = stat_tiles.reading_session_tiles(sessions)
     by_label = {t["label"]: t for t in tiles}
     assert by_label["Largest session"]["value"] == "20 pages"
-    assert by_label["Largest session"]["sub"] == "2026-01-02"
+    assert by_label["Largest session"]["sub"] == "Jan 2, 2026"
 
 
 def test_reading_session_tiles_reading_speed_only_uses_timed_sessions():
@@ -783,16 +734,14 @@ def test_group_stat_tiles_covers_every_label_every_builder_can_produce():
     reading_labels = {
         "Total sessions",
         "Total reading time",
-        "Avg pages per month",
-        "Best day",
         "Largest session",
         "Reading speed",
     }
     listening_labels = {"Avg listening session", "Total listening time", "Audio session count"}
     physical_labels = {"Physical session count"}
+    ledger_labels = {"Days read", "Best streak", "Total pages read", "Avg pages per month", "Best day"}
     collection_labels = {
         "Books finished",
-        "Total pages read",
         "Avg pages read",
         "Avg book length",
         "Longest book",
@@ -803,7 +752,7 @@ def test_group_stat_tiles_covers_every_label_every_builder_can_produce():
         "Slowest finish",
     }
     grouped_labels = {label for labels in stat_tiles.STAT_TILE_GROUPS.values() for label in labels}
-    assert reading_labels | listening_labels | physical_labels | collection_labels == grouped_labels
+    assert reading_labels | listening_labels | physical_labels | ledger_labels | collection_labels == grouped_labels
 
 
 # --- predicted_wanted_queue_months ---
@@ -931,3 +880,27 @@ def test_estimated_finish_needs_progress_length_and_pace():
     assert stat_tiles.estimated_finish_tile(40.0, None, 20.0, "", today) is None
     assert stat_tiles.estimated_finish_tile(40.0, 300, None, "", today) is None
     assert stat_tiles.estimated_finish_tile(100.0, 300, 20.0, "", today) is None
+
+
+def _day(day, pages, estimated=False):
+    from app.domain.ledger import LedgerDay
+    return LedgerDay(day, pages, 0, estimated)
+
+
+def test_ledger_period_tiles_count_days_with_pages_and_the_longest_run():
+    days = [_day(dt.date(2026, 3, 1), 10), _day(dt.date(2026, 3, 2), 20), _day(dt.date(2026, 3, 3), 0),
+            _day(dt.date(2026, 3, 4), 30), _day(dt.date(2026, 4, 1), 40)]
+    by_label = {t["label"]: t for t in stat_tiles.ledger_period_tiles(days, dt.date(2026, 3, 1), dt.date(2026, 12, 31))}
+    assert by_label["Days read"]["value"] == "4"
+    assert by_label["Best streak"]["value"] == "2 days"
+    assert by_label["Total pages read"]["value"] == "100"
+    assert by_label["Avg pages per month"]["value"] == "50"
+    assert (by_label["Best day"]["value"], by_label["Best day"]["sub"]) == ("40 pages", "Apr 1, 2026")
+
+
+def test_ledger_period_tiles_mark_estimated_pages_and_skip_other_periods():
+    days = [_day(dt.date(2026, 3, 1), 10, estimated=True), _day(dt.date(2026, 5, 1), 99)]
+    tiles = stat_tiles.ledger_period_tiles(days, dt.date(2026, 3, 1), dt.date(2026, 3, 31), per_month=False)
+    by_label = {t["label"]: t["value"] for t in tiles}
+    assert by_label["Total pages read"] == "~10"
+    assert "Avg pages per month" not in by_label

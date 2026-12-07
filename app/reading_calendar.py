@@ -114,59 +114,6 @@ def month_spans(
 def _last_day_of_month(year: int, month: int) -> date:
     return date(year, month, calendar.monthrange(year, month)[1])
 
-# Function Name: days_active
-# Description: Computes the union of days within the month covered by any span.
-# Parameters:
-# - spans (list[BookSpan]): spans to union over.
-# - year (int): calendar year.
-# - month (int): calendar month (1-12).
-# Returns: Set of dates within the month covered by at least one span.
-def days_active(spans: list[BookSpan], year: int, month: int) -> set[date]:
-    month_start = date(year, month, 1)
-    month_end = _last_day_of_month(year, month)
-    days: set[date] = set()
-    for span in spans:
-        day = max(span.start, month_start)
-        end = min(span.end, month_end)
-        while day <= end:
-            days.add(day)
-            day += timedelta(days=1)
-    return days
-
-# Function Name: best_streak
-# Description: Finds the longest run of consecutive dates in a set of days.
-# Parameters:
-# - days (set[date]): dates to scan, e.g. one month's worth from days_active.
-# Returns: Length of the longest consecutive run of dates.
-def best_streak(days: set[date]) -> int:
-    return longest_consecutive_run(days)
-
-# Function Name: estimated_pages
-# Description: Estimates the month's pages read by distributing each book's pages across its active days.
-# Parameters:
-# - spans (list[BookSpan]): spans to estimate over.
-# - year (int): calendar year.
-# - month (int): calendar month (1-12).
-# Returns: Rounded estimated page count, or None if no span had a known page_count.
-def estimated_pages(spans: list[BookSpan], year: int, month: int) -> Optional[int]:
-    month_start = date(year, month, 1)
-    month_end = _last_day_of_month(year, month)
-    total = 0.0
-    counted = False
-    for span in spans:
-        page_count = span.entry.book.page_count
-        if not page_count:
-            continue
-        overlap_start = max(span.start, month_start)
-        overlap_end = min(span.end, month_end)
-        if overlap_start > overlap_end:
-            continue
-        overlap_days = (overlap_end - overlap_start).days + 1
-        total += page_count / span.days_inclusive * overlap_days
-        counted = True
-    return round(total) if counted else None
-
-
 @dataclass
 class DayCell:
     date: date

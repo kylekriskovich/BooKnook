@@ -15,7 +15,7 @@ from app.models import (
     list_tbr_entries_with_books,
     User,
 )
-from app.routes.common import to_goal_out, to_tile_out
+from app.routes.common import ledger_days, to_goal_out, to_tile_out
 
 router = APIRouter()
 
@@ -56,17 +56,14 @@ def _calendar_context(db_connection, user: User, year: int, month: int, today: d
     spans = reading_calendar.month_spans(entries, year, month, today)
     for span in spans:
         cover_color.ensure_cover_color(db_connection, span.entry.book)
-    days = reading_calendar.days_active(spans, year, month)
     prev_year, prev_month = _shift_month(year, month, -1)
     next_year, next_month = _shift_month(year, month, 1)
 
-    calendar_tiles = [
-        {"label": "Best Streak", "value": f"{reading_calendar.best_streak(days)}d"},
-        {"label": "Days Read", "value": str(len(days))},
-    ]
-    estimated_pages = reading_calendar.estimated_pages(spans, year, month)
-    if estimated_pages is not None:
-        calendar_tiles.append({"label": "Pages", "value": f"~{estimated_pages}"})
+    month_start = date(year, month, 1)
+    month_end = date(year, month, calendar.monthrange(year, month)[1])
+    calendar_tiles = stat_tiles.ledger_period_tiles(
+        ledger_days(db_connection, user), month_start, month_end, per_month=False
+    )
     finished_this_month = [
         entry
         for entry in entries
@@ -76,12 +73,8 @@ def _calendar_context(db_connection, user: User, year: int, month: int, today: d
         and parsed.year == year
         and parsed.month == month
     ]
-    month_start = date(year, month, 1)
-    month_end = date(year, month, calendar.monthrange(year, month)[1])
     sessions_by_entry_id = _sessions_by_entry_id(db_connection, finished_this_month)
-    calendar_tiles += stat_tiles.build_collection_tiles(
-        finished_this_month, month_start, month_end, sessions_by_entry_id
-    )
+    calendar_tiles += stat_tiles.build_collection_tiles(finished_this_month, sessions_by_entry_id)
 
     return {
         "calendar_year": year,
@@ -139,15 +132,16 @@ def _to_calendar_out(calendar_context: dict, calendar_view: str) -> schemas.Cale
 
 # --- stats / calendar ---
 
-def _stats_tile_groups(db_connection, year: int, finished_this_year: list) -> schemas.StatTileGroupsOut:
+def _stats_tile_groups(db_connection, user: User, year: int, finished_this_year: list) -> schemas.StatTileGroupsOut:
     sessions_by_source = {
         entry.id: library_check.entry_sessions(db_connection, entry) for entry in finished_this_year
     }
     reading_plus_physical_by_entry_id = {
         entry_id: sessions.main + sessions.physical for entry_id, sessions in sessions_by_source.items()
     }
-    collection_tiles = stat_tiles.build_collection_tiles(
-        finished_this_year, date(year, 1, 1), date(year, 12, 31), reading_plus_physical_by_entry_id
+    collection_tiles = stat_tiles.build_collection_tiles(finished_this_year, reading_plus_physical_by_entry_id)
+    collection_tiles += stat_tiles.ledger_period_tiles(
+        ledger_days(db_connection, user), date(year, 1, 1), date(year, 12, 31)
     )
 
     page_count_by_entry_id = {entry.id: entry.book.page_count for entry in finished_this_year}
@@ -195,7 +189,7 @@ def api_stats(
     finished_this_year = [entry for entry in finished if entry.finished_at.startswith(str(year))]
     years = {current_year, *list_goal_years(db_connection, user.id)}
     years.update(int(entry.finished_at[:4]) for entry in finished if entry.finished_at[:4].isdigit())
-    tile_groups = _stats_tile_groups(db_connection, year, finished_this_year)
+    tile_groups = _stats_tile_groups(db_connection, user, year, finished_this_year)
 
     return schemas.StatsOut(
         year=year,

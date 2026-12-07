@@ -8,6 +8,42 @@ from app.dates import instant_to_local_date, longest_consecutive_run, parse_inst
 from app.models import PhysicalReadingSession
 
 
+def format_days(count: int) -> str:
+    return "1 day" if count == 1 else f"{count} days"
+
+
+def format_day(day: date) -> str:
+    return day.strftime("%b %-d, %Y")
+
+
+def ledger_period_tiles(days: list, start: date, end: date, per_month: bool = True) -> list[dict]:
+    """Days read, best streak and pages for one period, from ledger rows (app/domain/ledger.py
+    LedgerDay). A day counts as read when it gained pages, or falls in the span of a book without
+    sessions. "~" marks pages that include estimates (spread over a span)."""
+    by_day: dict[date, float] = {}
+    read_days: set[date] = set()
+    estimated = False
+    for row in days:
+        if start <= row.day <= end:
+            by_day[row.day] = by_day.get(row.day, 0.0) + row.pages
+            estimated = estimated or (row.estimated and row.pages > 0)
+            if row.read:
+                read_days.add(row.day)
+    tiles = [
+        {"label": "Days read", "value": str(len(read_days))},
+        {"label": "Best streak", "value": format_days(longest_consecutive_run(read_days))},
+    ]
+    total = sum(by_day.values())
+    if total > 0:
+        tiles.append({"label": "Total pages read", "value": f"{'~' if estimated else ''}{round(total):,}"})
+        months = {(day.year, day.month) for day in read_days}
+        if per_month:
+            tiles.append({"label": "Avg pages per month", "value": f"{round(total / len(months)):,}"})
+        best_day, best_pages = max(by_day.items(), key=lambda kv: (kv[1], kv[0]))
+        tiles.append({"label": "Best day", "value": f"{round(best_pages):,} pages", "sub": format_day(best_day)})
+    return tiles
+
+
 def session_date(session: dict, zone: Optional[ZoneInfo] = None) -> Optional[date]:
     return instant_to_local_date(session.get("startTime"), zone)
 
@@ -127,7 +163,7 @@ def _days_to_complete_tile(entry, zone: Optional[ZoneInfo] = None) -> Optional[d
     days = _entry_duration_days(entry, zone)
     if days is None:
         return None
-    return {"label": "Days to Complete", "value": f"{days}d"}
+    return {"label": "Days to Complete", "value": format_days(days)}
 
 
 def _pages_per_day_fallback_tile(
@@ -176,7 +212,7 @@ def build_book_tiles(
 
         streak = longest_consecutive_run(reading_dates)
         if streak > 1:
-            tiles.append({"label": "Best Streak", "value": f"{streak} days"})
+            tiles.append({"label": "Best Streak", "value": format_days(streak)})
 
         total_seconds = sum(s.get("durationSeconds") or 0 for s in sessions)
         if total_seconds:
@@ -310,67 +346,23 @@ def finish_time_tiles_for_collection(entries: list, zone: Optional[ZoneInfo] = N
     fastest = min(durations, key=lambda t: t[0])
     slowest = max(durations, key=lambda t: t[0])
     return [
-        {"label": "Avg finish time", "value": f"{avg_days}d"},
-        {"label": "Fastest finish", "value": f"{fastest[0]}d", "sub": fastest[1]},
-        {"label": "Slowest finish", "value": f"{slowest[0]}d", "sub": slowest[1]},
+        {"label": "Avg finish time", "value": format_days(avg_days)},
+        {"label": "Fastest finish", "value": format_days(fastest[0]), "sub": fastest[1]},
+        {"label": "Slowest finish", "value": format_days(slowest[0]), "sub": slowest[1]},
     ]
-
-
-def _prorated_pages(
-    entry, window_start: date, window_end: date, zone: Optional[ZoneInfo] = None
-) -> Optional[float]:
-    """Fraction of entry.book.page_count attributable to the days of its started_at->finished_at
-    span that fall within [window_start, window_end] - same overlap-proration as
-    reading_calendar.estimated_pages, so a book finished on the window's first day but started 9
-    days earlier only contributes 1/10 of its pages. None if page_count/started_at/finished_at is
-    missing or there's no valid overlap."""
-    page_count = entry.book.page_count
-    if not page_count or not entry.started_at or not entry.finished_at:
-        return None
-    started = instant_to_local_date(entry.started_at, zone)
-    finished = instant_to_local_date(entry.finished_at, zone)
-    if started is None or finished is None:
-        return None
-    span_days = (finished - started).days + 1
-    if span_days < 1:
-        return None
-    overlap_start = max(started, window_start)
-    overlap_end = min(finished, window_end)
-    if overlap_start > overlap_end:
-        return None
-    overlap_days = (overlap_end - overlap_start).days + 1
-    return page_count * overlap_days / span_days
 
 
 def build_collection_tiles(
     entries: list,
-    window_start: date,
-    window_end: date,
     sessions_by_entry_id: Optional[dict[int, list[dict]]] = None,
     zone: Optional[ZoneInfo] = None,
 ) -> list[dict]:
-    """Aggregate tiles over an arbitrary set of finished entries (e.g. a year for GET /stats, a
-    month for GET /calendar). `window_start`/`window_end` prorate "Total pages read" by how much
-    of each book's reading span falls inside the window (see _prorated_pages), rather than
-    crediting a book's full length to its finish window. "Avg pages read" is a true per-session
-    average instead - every session (all-time, not window-filtered - session dates aren't trusted
-    enough to filter on) across every entry in `sessions_by_entry_id`, keyed by entry.id; omitted
-    (tile skipped) when the caller has no session data to pass. "Avg book length" is the plain
-    unprorated average of book.page_count, a distinct figure from "Avg pages read" describing book
-    length rather than reading pace. Longest/Shortest also use each book's real, unprorated
-    page_count."""
+    """Tiles about a set of finished books (a year for Stats, a month for the calendar): count,
+    lengths, rating, finish times, and "Avg pages read" per session when sessions are given.
+    Pages read over time come from the ledger instead (ledger_period_tiles)."""
     tiles = [{"label": "Books finished", "value": str(len(entries))}]
     if not entries:
         return tiles
-
-    prorated = [
-        (entry, pages)
-        for entry in entries
-        if (pages := _prorated_pages(entry, window_start, window_end, zone)) is not None
-    ]
-    if prorated:
-        total_pages = sum(pages for _, pages in prorated)
-        tiles.append({"label": "Total pages read", "value": f"{round(total_pages):,}"})
 
     if sessions_by_entry_id:
         page_deltas = [
@@ -433,25 +425,12 @@ def reading_session_tiles(
         if (day := session_date(s, zone)) is not None and (pages := session_page_delta(s, pc))
     ]
     if dated_pages:
-        active_months = {(day.year, day.month) for day, _ in dated_pages}
-        total_pages = sum(pages for _, pages in dated_pages)
-        avg_per_month = round(total_pages / len(active_months))
-        tiles.append({"label": "Avg pages per month", "value": f"{avg_per_month:,}"})
-
-        by_day: dict[date, float] = {}
-        for day, pages in dated_pages:
-            by_day[day] = by_day.get(day, 0) + pages
-        best_day, best_day_pages = max(by_day.items(), key=lambda kv: kv[1])
-        tiles.append(
-            {"label": "Best day", "value": f"{round(best_day_pages):,} pages", "sub": best_day.isoformat()}
-        )
-
         largest_day, largest_pages = max(dated_pages, key=lambda dp: dp[1])
         tiles.append(
             {
                 "label": "Largest session",
                 "value": f"{round(largest_pages):,} pages",
-                "sub": largest_day.isoformat(),
+                "sub": format_day(largest_day),
             }
         )
 
@@ -499,6 +478,7 @@ STAT_TILE_GROUPS: dict[str, list[str]] = {
     "overview": [
         "Books finished",
         "Total pages read",
+        "Days read",
         "Total sessions",
         "Total reading time",
         "Total listening time",
@@ -517,6 +497,7 @@ STAT_TILE_GROUPS: dict[str, list[str]] = {
         "Avg finish time",
     ],
     "highlights": [
+        "Best streak",
         "Best day",
         "Largest session",
         "Fastest finish",

@@ -68,7 +68,7 @@ def test_audiobook_only_book_uses_its_own_sessions_as_main():
 
 
 def test_finished_book_without_sessions_spreads_its_pages_over_the_span():
-    days = build([], [], [], 100, span=(D(2026, 3, 1), D(2026, 3, 4)), zone=UTC)
+    days = build([], [], [], 100, span=(D(2026, 3, 1), D(2026, 3, 4)), span_percent=100.0, zone=UTC)
     assert pages(days) == {D(2026, 3, d): 25.0 for d in (1, 2, 3, 4)}
     assert all(d.estimated for d in days)
 
@@ -81,3 +81,18 @@ def test_progress_never_passes_the_end_of_the_book():
 def test_unknown_length_keeps_time_but_no_pages():
     days = build([ebook(1, 50.0)], [], [], None, zone=UTC)
     assert [(d.pages, d.seconds) for d in days] == [(0.0, 600)]
+
+
+def test_book_without_sessions_and_unknown_progress_still_marks_its_span_as_read():
+    days = build([], [], [], 300, span=(D(2026, 3, 1), D(2026, 3, 3)), zone=UTC)
+    assert [(d.day.day, d.pages, d.read) for d in days] == [(1, 0.0, True), (2, 0.0, True), (3, 0.0, True)]
+
+
+def test_reading_book_without_sessions_spreads_its_known_progress():
+    days = build([], [], [], 300, span=(D(2026, 3, 1), D(2026, 3, 3)), span_percent=30.0, zone=UTC)
+    assert pages(days) == {D(2026, 3, d): 30.0 for d in (1, 2, 3)}
+
+
+def test_sessions_with_pages_take_priority_over_the_span():
+    days = build([ebook(2, 10.0)], [], [], 100, span=(D(2026, 3, 1), D(2026, 3, 3)), span_percent=100.0, zone=UTC)
+    assert pages(days) == {D(2026, 3, 2): 10.0}
