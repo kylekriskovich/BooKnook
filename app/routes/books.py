@@ -69,29 +69,52 @@ def api_book_detail(
     audiobook_tiles = stat_tiles.build_book_tiles(
         entry, sessions.audiobook, resolved_today, is_audiobook=True
     )
-    progress_percent, estimated_page = stat_tiles.progress_and_estimated_page(
-        entry,
-        [sessions.main, sessions.physical, sessions.audiobook],
-        [None, None, entry.audiobook_progress_percent if entry.has_paired_audiobook else None],
-    )
-    burndown = stat_tiles.burndown_points(sessions.all)
-    if entry.status == "reading":
-        pace = user_pace(db_connection, user, resolved_today)
+    progress_percent = entry.reading_progress_percent if entry.status == "reading" else None
+    length = library_check.book_length(entry)
+    pace = user_pace(db_connection, user, resolved_today) if entry.status == "reading" else None
+    if pace:
         finish = stat_tiles.estimated_finish_tile(
-            progress_percent, library_check.book_length(entry),
-            pace.pages_per_day if pace else None, pace.label if pace else "", resolved_today,
+            progress_percent, length, pace.pages_per_day, pace.label, resolved_today
         )
         if finish:
             tiles.append(finish)
+
+    ledger_days = library_check.entry_ledger(db_connection, entry, sessions)
+    shares: dict[str, list] = {}
+    for day in ledger_days:
+        for source, (pages, seconds) in day.by_source.items():
+            share = shares.setdefault(source, [0.0, 0])
+            share[0] += pages
+            share[1] += seconds
+
+    def page_of(count):
+        return round(progress_percent / 100 * count) if progress_percent is not None and count else None
 
     return schemas.BookDetailOut(
         entry=to_entry_out(entry),
         tiles=[to_tile_out(t) for t in tiles],
         audiobook_tiles=[to_tile_out(t) for t in audiobook_tiles],
-        burndown=[schemas.BurndownPointOut(date=d, remaining_percent=r) for d, r in burndown],
-        burndown_day_span=stat_tiles.burndown_day_span(burndown),
         progress_percent=progress_percent,
-        estimated_page=estimated_page,
+        length=length,
+        estimated_page=page_of(entry.book.page_count),
+        physical_page=page_of(entry.physical_page_count) if entry.owns_physical else None,
+        days=[
+            schemas.BookDayOut(
+                date=day.day,
+                pages=round(day.pages, 1),
+                estimated=day.estimated,
+                **{source: round(pages, 1) for source, (pages, _) in day.by_source.items()},
+            )
+            for day in ledger_days
+        ],
+        editions=[
+            schemas.EditionShareOut(source=source, pages=round(shares[source][0]), seconds=shares[source][1])
+            for source in ("ebook", "audiobook", "physical")
+            if source in shares
+        ],
+        projected_finish=stat_tiles.projected_finish(
+            progress_percent, length, pace.pages_per_day if pace else None, resolved_today
+        ),
     )
 
 

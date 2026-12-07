@@ -106,8 +106,11 @@ once at import in `app/dates.py` — restart after changing), `TBR_LOG_LEVEL`, `
   settled finished entry's sessions are final and never refetched. Pages never call Grimmory for
   sessions: they read storage via `entry_sessions`, and local edits call `recompute_entry`.
 - **`domain/ledger.py`** — the reading ledger: page-equivalents and time per entry per day, on one
-  high-water progress line across editions (audiobook positions come from
-  `audiobook_progress_snapshots`). Pure; stored in `daily_reading` by `library_check.recompute_entry`.
+  high-water progress line across editions. Known positions (ebook/physical end %, 100 at the
+  finish, Grimmory's current audiobook %) set the distance; the sessions between two of them share
+  it by minutes. Listening has no position in Grimmory, and ebook `progressDelta` includes skipping
+  ahead, so neither is trusted; typed-in physical pages are. Pure; stored in `daily_reading` by
+  `library_check.recompute_entry`.
 - **`domain/pace.py`** — pages per day over the reader's chosen window (`users.pace_window`, set in
   Settings), from the ledger. The one pace behind estimated finish and TBR month markers
   (`routes/common.py:user_pace`).

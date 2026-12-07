@@ -748,6 +748,36 @@ export interface components {
             /** Default Sync Interval Minutes */
             default_sync_interval_minutes: number;
         };
+        /** BookDayOut */
+        BookDayOut: {
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Pages */
+            pages: number;
+            /**
+             * Ebook
+             * @default 0
+             */
+            ebook: number;
+            /**
+             * Audiobook
+             * @default 0
+             */
+            audiobook: number;
+            /**
+             * Physical
+             * @default 0
+             */
+            physical: number;
+            /**
+             * Estimated
+             * @default false
+             */
+            estimated: boolean;
+        };
         /** BookDetailOut */
         BookDetailOut: {
             entry: components["schemas"]["TBREntryOut"];
@@ -758,14 +788,26 @@ export interface components {
              * @default []
              */
             audiobook_tiles: components["schemas"]["StatTileOut"][];
-            /** Burndown */
-            burndown: components["schemas"]["BurndownPointOut"][];
-            /** Burndown Day Span */
-            burndown_day_span: number;
             /** Progress Percent */
             progress_percent?: number | null;
+            /** Length */
+            length?: number | null;
             /** Estimated Page */
             estimated_page?: number | null;
+            /** Physical Page */
+            physical_page?: number | null;
+            /**
+             * Days
+             * @default []
+             */
+            days: components["schemas"]["BookDayOut"][];
+            /**
+             * Editions
+             * @default []
+             */
+            editions: components["schemas"]["EditionShareOut"][];
+            /** Projected Finish */
+            projected_finish?: string | null;
         };
         /** BookOut */
         BookOut: {
@@ -811,16 +853,6 @@ export interface components {
             end: string;
             /** Lane */
             lane: number;
-        };
-        /** BurndownPointOut */
-        BurndownPointOut: {
-            /**
-             * Date
-             * Format: date
-             */
-            date: string;
-            /** Remaining Percent */
-            remaining_percent: number;
         };
         /** CalendarBookOut */
         CalendarBookOut: {
@@ -887,6 +919,15 @@ export interface components {
             cover_entry_ids: number[];
             /** Bar Entry Ids */
             bar_entry_ids: (number | null)[];
+        };
+        /** EditionShareOut */
+        EditionShareOut: {
+            /** Source */
+            source: string;
+            /** Pages */
+            pages: number;
+            /** Seconds */
+            seconds: number;
         };
         /** GoalBookOut */
         GoalBookOut: {

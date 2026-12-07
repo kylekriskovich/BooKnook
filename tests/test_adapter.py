@@ -9,17 +9,29 @@ def _s(id, start, end, seconds, delta=None, book_type="AUDIOBOOK"):
             "durationSeconds": seconds, "endProgress": None, "progressDelta": delta}
 
 
-def test_fragments_sharing_a_start_merge_into_the_latest_ending_one():
+def test_increment_fragments_merge_into_the_latest_ending_one_with_time_summed():
     merged = merge_fragments([
         _s(1, "2026-01-01T10:00:00Z", "2026-01-01T10:05:00Z", 300),
-        _s(2, "2026-01-01T10:00:00Z", "2026-01-01T10:20:00Z", 900),
+        _s(2, "2026-01-01T10:00:00Z", "2026-01-01T10:20:00Z", 600),
         _s(3, "2026-01-01T10:00:00Z", "2026-01-01T10:10:00Z", 300),
     ])
 
     assert len(merged) == 1
     assert merged[0]["id"] == 2
-    assert merged[0]["durationSeconds"] == 1500
+    assert merged[0]["durationSeconds"] == 1200
     assert merged[0]["progressDelta"] is None
+
+
+def test_checkpoint_fragments_count_once():
+    # Each row counts from the start (300, 300, then the whole 15 minutes): summing them would
+    # give 25 minutes for a 15-minute stretch.
+    merged = merge_fragments([
+        _s(1, "2026-01-01T10:00:00Z", "2026-01-01T10:05:00Z", 300),
+        _s(2, "2026-01-01T10:00:00Z", "2026-01-01T10:10:00Z", 300),
+        _s(3, "2026-01-01T10:00:00Z", "2026-01-01T10:15:00Z", 900),
+    ])
+
+    assert [(s["id"], s["durationSeconds"]) for s in merged] == [(3, 900)]
 
 
 def test_progress_deltas_are_summed_and_other_sessions_left_alone():
@@ -104,7 +116,7 @@ def test_finished_at_prefers_grimmorys_date_over_first_seen():
     assert finished_at({}, "2026-03-05T00:00:00Z") == "2026-03-05T00:00:00Z"
 
 
-def test_recompute_stores_the_ledger_and_audio_snapshots(conn):
+def test_recompute_stores_the_ledger(conn):
     user = models.get_or_create_user(conn, "Alice")
     book = models.create_book(conn, title="Dune")
     models.set_book_page_count(conn, book.id, 200)
@@ -113,11 +125,8 @@ def test_recompute_stores_the_ledger_and_audio_snapshots(conn):
     models.add_cached_reading_sessions(conn, entry.id, "EBOOK", [
         {"id": 1, "startTime": "2026-03-01T10:00:00Z", "endProgress": 10.0, "progressDelta": 10.0, "durationSeconds": 600},
     ])
-    models.set_tbr_entry_audiobook_progress_percent(conn, entry.id, 5.0)
-    models.set_tbr_entry_audiobook_progress_percent(conn, entry.id, 5.0)  # unchanged: no new snapshot
 
     library_check.recompute_entry(conn, entry.id)
 
     rows = models.list_daily_reading(conn, user.id)
     assert [(r["day"], r["pages"], r["seconds"]) for r in rows] == [("2026-03-01", 20.0, 600)]
-    assert [p for _, p in models.list_audiobook_progress_snapshots(conn, entry.id)] == [5.0]

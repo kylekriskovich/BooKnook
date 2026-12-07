@@ -48,7 +48,6 @@ from app.models import (
     get_user,
     is_session_cache_final,
     list_books,
-    list_audiobook_progress_snapshots,
     list_cached_reading_sessions,
     list_physical_reading_sessions,
     list_tbr_entries_with_books,
@@ -429,6 +428,16 @@ def book_length(entry) -> Optional[int]:
 # - entry (TBREntryDetail): The entry, with its book.
 # - sessions (EntrySessions): Its stored sessions.
 # Returns: list[ledger.LedgerDay]
+def _end_position(entry) -> Optional[tuple[str, float]]:
+    """Where the book stands after its last session: done at the finish, or Grimmory's current
+    audiobook % while it's being listened to."""
+    if entry.status == "finished" and entry.finished_at:
+        return entry.finished_at, 100.0
+    if entry.status == "reading" and entry.audiobook_progress_percent is not None:
+        return datetime.now(timezone.utc).isoformat(), entry.audiobook_progress_percent
+    return None
+
+
 def entry_ledger(db_connection, entry, sessions: "EntrySessions") -> list:
     if entry.status == "wanted":
         return []
@@ -447,7 +456,7 @@ def entry_ledger(db_connection, entry, sessions: "EntrySessions") -> list:
         sessions.physical,
         book_length(entry),
         main_is_audiobook=main_book_type(entry.book) == "AUDIOBOOK",
-        audio_snapshots=list_audiobook_progress_snapshots(db_connection, entry.id),
+        end_position=_end_position(entry),
         span=span,
         span_percent=span_percent,
     )
@@ -1085,10 +1094,14 @@ def _run_sync_cycle() -> int:
 # Parameters:
 # - db_connection: Database connection.
 # Returns: None
+def rebuild_user_ledgers(db_connection, user_id: int) -> None:
+    for entry in list_tbr_entries_with_books(db_connection, user_id):
+        recompute_entry(db_connection, entry.id, entry)
+
+
 def rebuild_all_ledgers(db_connection) -> None:
     for user in list_users(db_connection):
-        for entry in list_tbr_entries_with_books(db_connection, user.id):
-            recompute_entry(db_connection, entry.id, entry)
+        rebuild_user_ledgers(db_connection, user.id)
 
 # Function Name: run_periodic_sync
 # Description: Runs continuously for the app's lifetime, syncing then sleeping between cycles.

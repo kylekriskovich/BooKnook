@@ -1034,7 +1034,8 @@ def test_api_book_detail_includes_physical_sessions_merged_into_reading_bucket(c
     assert body["progress_percent"] == 35.0
     assert any(t["label"] == "Reading Days" for t in body["tiles"])
     assert body["audiobook_tiles"] == []
-    assert len(body["burndown"]) >= 2
+    assert body["editions"] == [{"source": "physical", "pages": 140, "seconds": 3600}]
+    assert body["physical_page"] == 140  # find your spot: page of the reader's own copy
 
 
 def test_api_book_detail_ignores_physical_sessions_when_not_owned(client):
@@ -1125,7 +1126,7 @@ def test_api_book_detail_not_found_returns_404(client):
     assert response.status_code == 404
 
 
-def test_api_book_detail_includes_tiles_and_burndown(client, monkeypatch):
+def test_api_book_detail_includes_tiles_and_daily_pages(client, monkeypatch):
     user = _logged_in_client(client)
     conn = models.get_connection()
     book = models.create_book(conn, title="Dune")
@@ -1156,10 +1157,8 @@ def test_api_book_detail_includes_tiles_and_burndown(client, monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["progress_percent"] == 10.0
-    assert body["burndown"] == [
-        {"date": "2025-12-31", "remaining_percent": 100},
-        {"date": "2026-01-01", "remaining_percent": 90},
-    ]
+    # No page count: the session's day still counts, with no page-equivalents.
+    assert [(d["date"], d["pages"]) for d in body["days"]] == [("2026-01-01", 0.0)]
     assert any(t["label"] == "Reading Days" for t in body["tiles"])
 
 
@@ -1264,7 +1263,7 @@ def test_api_book_detail_includes_paired_audiobook_stats(client, monkeypatch):
     assert any(t["label"] == "Time Spent Listening" for t in body["audiobook_tiles"])
 
 
-def test_api_book_detail_burndown_merges_sessions_across_linked_editions(client, monkeypatch):
+def test_api_book_detail_days_merge_sessions_across_linked_editions(client, monkeypatch):
     # DESIGN-multi-edition-refactor.md Decision 5: one progress-over-time line built from every
     # linked edition's sessions, not two separate charts. Grimmory never actually populates
     # endProgress for real audiobook sessions (so this can't happen with today's Grimmory data),
@@ -1273,6 +1272,7 @@ def test_api_book_detail_burndown_merges_sessions_across_linked_editions(client,
     conn = models.get_connection()
     ebook = models.create_book(conn, title="A Memory Called Empire")
     models.set_book_grimmory_id(conn, ebook.id, 42)
+    models.set_book_page_count(conn, ebook.id, 400)
     entry = models.add_tbr_entry(conn, user.id, ebook.id, status="reading")
     models.set_tbr_entry_started_at(conn, entry.id, "2026-01-01", manual=True)
     pair_audiobook(conn, 99, 42)
@@ -1296,10 +1296,14 @@ def test_api_book_detail_burndown_merges_sessions_across_linked_editions(client,
 
     assert response.status_code == 200
     body = response.json()
-    assert body["burndown"] == [
-        {"date": "2025-12-31", "remaining_percent": 100},
-        {"date": "2026-01-01", "remaining_percent": 90},
-        {"date": "2026-01-02", "remaining_percent": 75},
+    # Audiobook positions come from progress snapshots (none here), so listening adds time only.
+    assert [(d["date"], d["ebook"], d["audiobook"]) for d in body["days"]] == [
+        ("2026-01-01", 40.0, 0),
+        ("2026-01-02", 0, 0),
+    ]
+    assert [(e["source"], e["pages"], e["seconds"]) for e in body["editions"]] == [
+        ("ebook", 40, 600),
+        ("audiobook", 0, 600),
     ]
     assert body["progress_percent"] == 25.0
 
@@ -2675,3 +2679,19 @@ def test_api_goals_lists_a_year_without_reading_and_skips_its_review(client):
 
     assert body["years"] == [2026, 2020]
     assert body["review"] == []
+
+
+def test_api_book_detail_projects_the_finish_from_pace(client):
+    user = _logged_in_client(client)
+    conn = models.get_connection()
+    book = models.create_book(conn, title="Dune")
+    models.set_book_page_count(conn, book.id, 400)
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    models.set_tbr_entry_reading_progress_percent(conn, entry.id, 50.0)
+    _set_pace(conn, entry.id, 20, date(2026, 3, 1))
+    conn.close()
+
+    body = client.get(f"/api/book/{entry.id}", params={"today": "2026-03-01"}).json()
+
+    assert (body["length"], body["estimated_page"]) == (400, 200)
+    assert body["projected_finish"] == "2026-03-11"  # 200 pages left at 20 a day

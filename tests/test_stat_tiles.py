@@ -233,13 +233,6 @@ def test_non_audiobook_session_with_null_progress_still_excluded():
     assert tiles == []
 
 
-def test_burndown_still_empty_for_audiobook_sessions():
-    # burndown_points needs a real endProgress time series, which Grimmory never provides for
-    # audiobooks - the duration-based activity fix must not fabricate one.
-    sessions = [_audiobook_session("2026-01-01"), _audiobook_session("2026-01-02")]
-    assert stat_tiles.burndown_points(sessions) == []
-
-
 def test_pages_per_session_and_best_session_use_page_count():
     entry = _entry(status="reading", page_count=300)
     sessions = [
@@ -250,7 +243,7 @@ def test_pages_per_session_and_best_session_use_page_count():
     by_label = {t["label"]: t for t in tiles}
     assert by_label["Pages per session"]["value"] == "60"
     assert by_label["Best Session"]["value"] == "90 pages"
-    assert by_label["Best Session"]["sub"] == "2026-01-02"
+    assert by_label["Best Session"]["sub"] == "Jan 2, 2026"
 
 
 def test_best_session_falls_back_to_percent_without_page_count():
@@ -418,94 +411,6 @@ def test_first_meaningful_session_date_counts_audiobook_sessions():
     assert stat_tiles.first_meaningful_session_date(sessions) == dt.date(2026, 1, 3)
 
 
-# --- burndown_points ---
-
-
-def test_burndown_points_empty_for_no_sessions():
-    assert stat_tiles.burndown_points([]) == []
-
-
-def test_burndown_points_sorted_and_deduplicated_by_day():
-    sessions = [
-        _session("2026-01-02", 10, 20, hour="09"),
-        _session("2026-01-01", 0, 10, hour="10"),
-        _session("2026-01-01", 10, 15, hour="20"),  # later same-day session wins
-    ]
-    points = stat_tiles.burndown_points(sessions)
-    # A synthetic 100%-remaining point is prepended the day before the first real session — see
-    # test_burndown_points_prepends_100_percent_day_before_first_session for that behavior itself.
-    assert [d.isoformat() for d, _ in points] == ["2025-12-31", "2026-01-01", "2026-01-02"]
-    assert points[1][1] == 85  # 100 - 15 = 85% remaining
-    assert points[2][1] == 80  # 100 - 20 = 80% remaining
-
-
-def test_burndown_points_excludes_zero_delta_sessions():
-    sessions = [
-        _session("2026-01-01", 0, 10),
-        _session("2026-01-02", 10, 10),  # zero delta — must not appear as its own point
-        _session("2026-01-03", 10, 20),
-    ]
-    points = stat_tiles.burndown_points(sessions)
-    assert [d.isoformat() for d, _ in points] == ["2025-12-31", "2026-01-01", "2026-01-03"]
-
-
-def test_burndown_points_prepends_100_percent_day_before_first_session():
-    # The chart should always burn down from 0% read (100% remaining) rather than starting at
-    # whatever was already left after the first day's own session — otherwise progress reads as
-    # having appeared out of nowhere instead of being visibly made on day one.
-    sessions = [_session("2026-01-05", 0, 15)]
-    points = stat_tiles.burndown_points(sessions)
-    assert [d.isoformat() for d, _ in points] == ["2026-01-04", "2026-01-05"]
-    assert points[0][1] == 100
-    assert points[1][1] == 85  # 100 - 15 = 85% remaining after the first session
-
-
-# --- burndown_svg_points ---
-
-
-def test_burndown_svg_points_empty():
-    assert stat_tiles.burndown_svg_points([]) == ""
-
-
-def test_burndown_svg_points_single_point_spans_full_width():
-    import datetime as dt
-
-    points = [(dt.date(2026, 1, 1), 50)]
-    svg = stat_tiles.burndown_svg_points(points, width=300, height=100)
-    assert svg == "0,50.0 300,50.0"
-
-
-def test_burndown_svg_points_multiple_points_span_width_evenly_when_days_are_consecutive():
-    points = [(dt.date(2026, 1, 1), 100), (dt.date(2026, 1, 2), 50), (dt.date(2026, 1, 3), 0)]
-    svg = stat_tiles.burndown_svg_points(points, width=300, height=100)
-    coords = svg.split(" ")
-    assert coords[0] == "0.0,0.0"  # 100% remaining -> top-left
-    assert coords[1] == "150.0,50.0"  # midpoint
-    assert coords[2] == "300.0,100.0"  # 0% remaining -> bottom-right
-
-
-def test_burndown_svg_points_x_is_proportional_to_elapsed_days_not_index():
-    # A gap between reading sessions (points only exist for days with a session) must show up as
-    # a gap on the chart, not be smoothed away by evenly spacing by point index.
-    points = [(dt.date(2026, 1, 1), 100), (dt.date(2026, 1, 2), 80), (dt.date(2026, 1, 10), 0)]
-    svg = stat_tiles.burndown_svg_points(points, width=900, height=100)
-    coords = svg.split(" ")
-    assert coords[0] == "0.0,0.0"
-    assert coords[1] == "100.0,20.0"  # 1 of 9 elapsed days -> 1/9 of the width, not 1/2
-    assert coords[2] == "900.0,100.0"
-
-
-# --- burndown_day_span ---
-
-
-def test_burndown_day_span_counts_elapsed_days():
-    points = [(dt.date(2026, 1, 1), 100), (dt.date(2026, 1, 10), 0)]
-    assert stat_tiles.burndown_day_span(points) == 9
-
-
-def test_burndown_day_span_zero_for_fewer_than_two_points():
-    assert stat_tiles.burndown_day_span([]) == 0
-    assert stat_tiles.burndown_day_span([(dt.date(2026, 1, 1), 100)]) == 0
 
 
 def _finished_entry(entry_id, title, page_count=None, rating=None, started_at=None, finished_at=None):

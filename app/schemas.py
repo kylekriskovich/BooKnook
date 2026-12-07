@@ -146,21 +146,36 @@ class GoalPageOut(BaseModel):
     review: list[StatTileOut]
 
 
-class BurndownPointOut(BaseModel):
+class BookDayOut(BaseModel):
     date: date
-    remaining_percent: int
+    pages: float  # page-equivalents gained that day
+    # The same, by edition; all zero when `estimated` (spread over the span, no sessions).
+    ebook: float = 0
+    audiobook: float = 0
+    physical: float = 0
+    estimated: bool = False
+
+
+class EditionShareOut(BaseModel):
+    source: str  # ebook | audiobook | physical
+    pages: int
+    seconds: int
 
 
 class BookDetailOut(BaseModel):
     entry: TBREntryOut
-    # Time-spent-by-medium tiles stay split (Decision 6); audiobook_tiles is empty if unpaired.
+    # Time-spent-by-medium tiles stay split; audiobook_tiles is empty if unpaired.
     tiles: list[StatTileOut]
     audiobook_tiles: list[StatTileOut] = []
-    # Progress and burndown are unified across every linked edition instead (Decision 5).
-    burndown: list[BurndownPointOut]
-    burndown_day_span: int
     progress_percent: Optional[float] = None
+    # Book length the ledger uses: the physical copy's page count when owned, else page_count.
+    length: Optional[int] = None
     estimated_page: Optional[int] = None
+    # "Find your spot": current progress as a page of the reader's own physical copy.
+    physical_page: Optional[int] = None
+    days: list[BookDayOut] = []
+    editions: list[EditionShareOut] = []
+    projected_finish: Optional[date] = None
 
 
 class CalendarBookOut(BaseModel):

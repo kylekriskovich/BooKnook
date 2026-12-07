@@ -546,6 +546,12 @@ def _m007_pace_window(db_connection: sqlite3.Connection) -> None:
     # app/domain/pace.py WINDOWS: last_30 | last_90 | year_average | last_year
     db_connection.execute("ALTER TABLE users ADD COLUMN pace_window TEXT NOT NULL DEFAULT 'last_90'")
 
+def _m008_drop_audiobook_snapshots(db_connection: sqlite3.Connection) -> None:
+    # Listening now shares the ground between known positions by minutes (app/domain/ledger.py);
+    # the snapshots credited BooKnook's own 100% write-backs to listening.
+    db_connection.execute("DROP TABLE audiobook_progress_snapshots")
+
+
 # Append-only: MIGRATIONS[n - 1] upgrades a database from version n - 1 to n.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_baseline,
@@ -555,6 +561,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m005_editions,
     _m006_reading_ledger,
     _m007_pace_window,
+    _m008_drop_audiobook_snapshots,
 ]
 LATEST_VERSION = len(MIGRATIONS)
 

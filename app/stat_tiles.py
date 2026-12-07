@@ -242,7 +242,7 @@ def build_book_tiles(
                         {
                             "label": "Best Session",
                             "value": f"{best_pages} pages",
-                            "sub": best_date.isoformat() if best_date else None,
+                            "sub": format_day(best_date) if best_date else None,
                         }
                     )
             else:
@@ -252,7 +252,7 @@ def build_book_tiles(
                         {
                             "label": "Best Session",
                             "value": f"{best_pct}%",
-                            "sub": best_date.isoformat() if best_date else None,
+                            "sub": format_day(best_date) if best_date else None,
                         }
                     )
 
@@ -518,62 +518,6 @@ def group_stat_tiles(tiles: list[dict]) -> dict[str, list[dict]]:
     }
 
 
-def burndown_points(sessions: list[dict], zone: Optional[ZoneInfo] = None) -> list[tuple[date, int]]:
-    dated: list[tuple[datetime, date, float]] = []
-    for session in sessions:
-        if not _has_meaningful_progress(session):
-            continue
-        started_at = parse_instant(session.get("startTime"))
-        end_progress = session.get("endProgress")
-        if started_at is None or end_progress is None:
-            continue
-        dated.append((started_at, instant_to_local_date(session.get("startTime"), zone), end_progress))
-    dated.sort(key=lambda t: t[0])
-
-    by_date: dict[date, float] = {}
-    for _, day, end_progress in dated:
-        by_date[day] = end_progress  # later entries for the same day overwrite earlier ones
-
-    points = [
-        (day, round(100.0 - progress))
-        for day, progress in sorted(by_date.items())
-    ]
-    if points:
-        # Synthetic "Day 0" point at 100% remaining, the day before the first logged session, so
-        # the line burns down from the actual start rather than starting mid-progress.
-        first_day = points[0][0]
-        points.insert(0, (first_day - timedelta(days=1), 100))
-    return points
-
-
-def burndown_svg_points(points: list[tuple[date, int]], width: int = 300, height: int = 100) -> str:
-    """Maps burndown_points onto an SVG viewBox of the given size - x is proportional to each
-    point's actual elapsed days since the first point, not its index in the list, so a gap
-    between reading sessions (points only exist for days with a logged session) shows up as a
-    gap on the chart instead of being smoothed away by even spacing."""
-    if not points:
-        return ""
-    if len(points) == 1:
-        _, remaining = points[0]
-        y = height * (1 - remaining / 100)
-        return f"0,{y:.1f} {width},{y:.1f}"
-    start_day = points[0][0]
-    total_days = (points[-1][0] - start_day).days
-    coords = []
-    for day, remaining in points:
-        x = width * (day - start_day).days / total_days
-        y = height * (1 - remaining / 100)
-        coords.append(f"{x:.1f},{y:.1f}")
-    return " ".join(coords)
-
-
-def burndown_day_span(points: list[tuple[date, int]]) -> int:
-    """Total elapsed days the burndown chart's x-axis covers, for its "Day 0" / "Day N" labels."""
-    if len(points) < 2:
-        return 0
-    return (points[-1][0] - points[0][0]).days
-
-
 def progress_and_estimated_page(
     entry, session_lists: list[list[dict]], fallback_percents: list["float | None"]
 ):
@@ -595,6 +539,18 @@ def progress_and_estimated_page(
     return progress_percent, estimated_page
 
 
+def projected_finish(
+    progress_percent: Optional[float], length: Optional[int], pace: Optional[float], today: date
+) -> Optional[date]:
+    """The day the remaining pages run out at the reader's pace."""
+    if progress_percent is None or not length or not pace:
+        return None
+    remaining = max(0.0, 100.0 - progress_percent) / 100 * length
+    if remaining <= 0:
+        return None
+    return today + timedelta(days=round(remaining / pace))
+
+
 def estimated_finish_tile(
     progress_percent: Optional[float], length: Optional[int], pace: Optional[float], pace_label: str, today: date
 ) -> Optional[dict]:
@@ -602,10 +558,9 @@ def estimated_finish_tile(
     (app/domain/pace.py), the same pace the TBR queue uses."""
     if progress_percent is None or not length or not pace:
         return None
-    remaining = max(0.0, 100.0 - progress_percent) / 100 * length
-    if remaining <= 0:
+    estimated = projected_finish(progress_percent, length, pace, today)
+    if estimated is None:
         return None
-    estimated = today + timedelta(days=round(remaining / pace))
     return {
         "label": "Estimated Completion",
         "value": estimated.strftime("%b %-d, %Y"),

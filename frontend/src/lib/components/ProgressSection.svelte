@@ -1,23 +1,17 @@
 <script lang="ts">
-	import type { components } from '$lib/api/schema';
-	import BurndownChart from './BurndownChart.svelte';
-
-	type BurndownPoint = components['schemas']['BurndownPointOut'];
-
-	// Unified across every linked edition (Decision 5) - one figure and one line, not a pair
-	// per medium like the Reading/Listening tiles below.
+	// One progress figure across every edition (the ledger's high-water line).
 	let {
 		progressPercent,
 		estimatedPage,
 		pageCount,
-		burndown,
-		burndownDaySpan
+		physicalPage,
+		physicalPageCount
 	}: {
 		progressPercent: number | null | undefined;
 		estimatedPage: number | null | undefined;
 		pageCount: number | null | undefined;
-		burndown: BurndownPoint[];
-		burndownDaySpan: number;
+		physicalPage: number | null | undefined;
+		physicalPageCount: number | null | undefined;
 	} = $props();
 </script>
 
@@ -33,12 +27,24 @@
 				<span>~page {estimatedPage} of {pageCount}</span>
 			{/if}
 		</div>
+		{#if physicalPage}
+			<div class="find-your-spot">
+				Your copy: <strong>page {physicalPage}</strong> of {physicalPageCount}
+			</div>
+		{/if}
 	</div>
 {/if}
 
-{#if burndown.length > 1}
-	<div class="settings-section">
-		<div class="settings-section-title">Reading progress</div>
-		<BurndownChart points={burndown} daySpan={burndownDaySpan} />
-	</div>
-{/if}
+<style>
+	.find-your-spot {
+		margin-top: 0.6rem;
+		padding: 0.6rem 0.8rem;
+		border-radius: 10px;
+		background: var(--accent-bg);
+		color: var(--text-muted);
+		font-size: 0.9rem;
+	}
+	.find-your-spot strong {
+		color: var(--text);
+	}
+</style>

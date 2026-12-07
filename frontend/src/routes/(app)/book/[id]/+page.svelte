@@ -5,6 +5,7 @@
 	import PhysicalOwnershipSection from '$lib/components/PhysicalOwnershipSection.svelte';
 	import PhysicalReadingSessionsSection from '$lib/components/PhysicalReadingSessionsSection.svelte';
 	import ProgressSection from '$lib/components/ProgressSection.svelte';
+	import ReadingChart from '$lib/components/ReadingChart.svelte';
 	import ReadingDatesSection from '$lib/components/ReadingDatesSection.svelte';
 	import SessionLogModal from '$lib/components/SessionLogModal.svelte';
 	import StatTileGrid from '$lib/components/StatTileGrid.svelte';
@@ -123,9 +124,22 @@
 		progressPercent={data.detail.progress_percent}
 		estimatedPage={data.detail.estimated_page}
 		pageCount={entry.book.page_count}
-		burndown={data.detail.burndown}
-		burndownDaySpan={data.detail.burndown_day_span}
+		physicalPage={data.detail.physical_page}
+		physicalPageCount={entry.physical_page_count}
 	/>
+
+	{#if data.detail.days.length || data.detail.editions.length}
+		<div class="settings-section">
+			<div class="settings-section-title">Pages read</div>
+			<ReadingChart
+				days={data.detail.days}
+				editions={data.detail.editions}
+				length={data.detail.length}
+				projectedFinish={data.detail.projected_finish}
+				today={data.today}
+			/>
+		</div>
+	{/if}
 
 	{#if entry.has_paired_audiobook}
 		<input type="radio" name="book-view" id="book-view-reading" class="view-radio" checked />
