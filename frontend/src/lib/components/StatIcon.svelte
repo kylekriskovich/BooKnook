@@ -65,6 +65,15 @@
 			points="12,3 14.12,9.09 20.56,9.22 15.42,13.11 17.29,19.28 12,15.6 6.71,19.28 8.58,13.11 3.44,9.22 9.88,9.09"
 		/>
 	</svg>
+{:else if label === 'Days read'}
+	<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+		<rect x="4" y="5" width="16" height="15" rx="2" />
+		<path d="M4 10h16M9 3v4M15 3v4" stroke-linecap="round" />
+	</svg>
+{:else if label === 'Best streak'}
+	<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+		<path d="M13 2 5 14h6l-1 8 8-12h-6z" />
+	</svg>
 {:else if label === 'Largest session'}
 	<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
 		<path d="M12 4l7 7h-4v9h-6v-9H5z" />

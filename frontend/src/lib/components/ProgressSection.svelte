@@ -1,23 +1,17 @@
 <script lang="ts">
-	import type { components } from '$lib/api/schema';
-	import BurndownChart from './BurndownChart.svelte';
-
-	type BurndownPoint = components['schemas']['BurndownPointOut'];
-
-	// Unified across every linked edition (Decision 5) - one figure and one line, not a pair
-	// per medium like the Reading/Listening tiles below.
+	// One progress figure across every edition (the ledger's high-water line).
 	let {
 		progressPercent,
 		estimatedPage,
 		pageCount,
-		burndown,
-		burndownDaySpan
+		physicalPage,
+		physicalPageCount
 	}: {
 		progressPercent: number | null | undefined;
 		estimatedPage: number | null | undefined;
 		pageCount: number | null | undefined;
-		burndown: BurndownPoint[];
-		burndownDaySpan: number;
+		physicalPage: number | null | undefined;
+		physicalPageCount: number | null | undefined;
 	} = $props();
 </script>
 
@@ -29,16 +23,11 @@
 		</div>
 		<div class="progress-bar-label">
 			<span>{progressPercent.toFixed(1)}%</span>
-			{#if estimatedPage}
+			{#if physicalPage}
+				<span>Your copy: page {physicalPage} of {physicalPageCount}</span>
+			{:else if estimatedPage}
 				<span>~page {estimatedPage} of {pageCount}</span>
 			{/if}
 		</div>
-	</div>
-{/if}
-
-{#if burndown.length > 1}
-	<div class="settings-section">
-		<div class="settings-section-title">Reading progress</div>
-		<BurndownChart points={burndown} daySpan={burndownDaySpan} />
 	</div>
 {/if}

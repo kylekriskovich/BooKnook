@@ -1,243 +1,18 @@
-"""SQLite schema and CRUD layer for users, books, and tbr_entries."""
+"""SQLite CRUD layer; the schema lives in app/migrations.py."""
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Optional
 
+logger = logging.getLogger(__name__)
 DEFAULT_DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "tbr.db")
 
-SCHEMA_SQL = """
--- name is the user's Grimmory username; rows are created lazily on first login (grimmory_auth.py),
--- not seeded. view_preference/calendar_view_preference are independent 'spine'|'cover' /
--- 'grid'|'list' toggles for the home screen and the Reading Calendar respectively.
--- onboarded tracks the first-login goal-setting prompt (/onboarding).
--- grimmory_refresh_token is this user's rotating Grimmory refresh token (grimmory_auth.py:
--- get_valid_access_token); cleared to NULL on a rejected refresh, so its presence means "believed
--- valid," not "guaranteed valid." spice_level (0-5) is the user's chili-pepper content-rating ceiling.
--- want_to_read_shelf_id / sync_to_device_shelf_id are Grimmory's own numeric shelf ids (not local
--- foreign keys) backing the "Want to Read" mirror and the opt-in "Sync to Device" KOReader shelf
--- (see library_check.py's sync_user_reading_status); NULL until resolved.
--- sync_to_device_enabled is the opt-in flag for that second shelf (default off); its shelf id is
--- kept even while disabled so re-enabling doesn't need to re-resolve it.
-CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE,
-    view_preference TEXT NOT NULL DEFAULT 'spine',
-    onboarded INTEGER NOT NULL DEFAULT 0,
-    grimmory_refresh_token TEXT,
-    spice_level INTEGER NOT NULL DEFAULT 0,
-    calendar_view_preference TEXT NOT NULL DEFAULT 'grid',
-    want_to_read_shelf_id INTEGER,
-    sync_to_device_enabled INTEGER NOT NULL DEFAULT 0,
-    sync_to_device_shelf_id INTEGER
-);
-
--- page_count / grimmory_book_id / cover_color / format are always overwritten from Grimmory on
--- sync, never user-editable. grimmory_book_id is needed to fetch this book's reading sessions by
--- Grimmory's id (stat_tiles.py); NULL until matched (library_check.py:_sync_book_metadata).
--- cover_color is a sampled "#rrggbb" average used for Reading Calendar bars/swatches
--- (cover_color.py:ensure_cover_color); NULL until first computed, or forever if the cover can't be
--- decoded (callers fall back to a palette). format is Grimmory's primaryFile.bookType
--- ("EPUB"/"AUDIOBOOK"/...), used to label session tiles by media type.
--- manual_match_grimmory_id is an admin override (POST /api/admin/books/{id}/match) that takes
--- priority over the fuzzy matcher in library_check.resolve_catalog_match; stores
--- library_catalog.grimmory_id (stable across catalog rebuilds), never library_catalog.id (that
--- table is rebuilt from scratch on every sync). NULL means no override.
-CREATE TABLE IF NOT EXISTS books (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT NOT NULL,
-    author TEXT,
-    isbn TEXT UNIQUE,
-    cover_url TEXT,
-    published_date TEXT,
-    page_count INTEGER,
-    grimmory_book_id INTEGER,
-    cover_color TEXT,
-    manual_match_grimmory_id INTEGER,
-    format TEXT
-);
-
--- status is 'wanted'|'reading'|'finished', driven by the Grimmory sync
--- (library_check.sync_user_reading_status) or set directly when adding a book onto a shelf.
--- finished_at comes from Grimmory's dateFinished (falls back to sync time), buckets the "Finished
--- in {year}" shelf, and is user-editable (POST /tbr/{id}/dates) — edits are best-effort pushed
--- back to Grimmory (grimmory_auth.py:update_book_finished_date).
--- started_at is a local-only YYYY-MM-DD date (Grimmory has no such field): auto-set on first
--- 'reading', refined from the first real session once one exists, and directly user-editable.
--- started_at_manual marks a real user edit so it's never auto-overwritten, distinguishing it from
--- an auto-guess. rating mirrors Grimmory's personalRating; always overwritten, not user-editable.
--- sort_order is the user's manual ordering, meaningful only for status='wanted' (reading/finished
--- order by added_at/finished_at instead); NULL until backfilled, never NULL afterward for a live
--- wanted entry. audiobook_progress_percent mirrors Grimmory's Book.audiobookProgress.percentage —
--- a fallback used when session data is empty, since Grimmory never populates session progress
--- deltas for audiobooks. owns_physical is per-user (never sourced from Grimmory's own physical
--- tag, which is catalog-wide across every account — confirmed empirically), set via
--- POST /tbr/{id}/physical. physical_page_count is this printing's own page count, separate from
--- books.page_count; editing it reshapes past physical sessions' computed percentages, an accepted
--- tradeoff (stat_tiles.physical_session_to_grimmory_shape). reading_progress_percent is the
--- unified high-water-mark progress (ebook sessions + physical + audiobook fallback, see
--- main._unified_progress_and_estimated_page) — persisted only when GET /api/book/{id} computes it
--- live, so it's a fast no-extra-query read for the wanted-queue's reading head start
--- (stat_tiles._reading_head_start_days) but can go stale until that book's detail page is next
--- viewed; NULL until first computed, or once an entry leaves "reading" status.
-CREATE TABLE IF NOT EXISTS tbr_entries (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    book_id INTEGER NOT NULL REFERENCES books(id),
-    status TEXT NOT NULL DEFAULT 'wanted',
-    added_at TEXT NOT NULL DEFAULT (datetime('now')),
-    finished_at TEXT,
-    started_at TEXT,
-    started_at_manual INTEGER NOT NULL DEFAULT 0,
-    rating INTEGER,
-    sort_order INTEGER,
-    audiobook_progress_percent REAL,
-    owns_physical INTEGER NOT NULL DEFAULT 0,
-    physical_page_count INTEGER,
-    reading_progress_percent REAL,
-    UNIQUE(user_id, book_id)
-);
-
--- Manually-logged physical reading sessions (DESIGN-multi-edition-refactor.md Decisions 7-9),
--- keyed by start_page/end_page rather than a percentage. Converted to a Grimmory-shaped session
--- dict at read time using tbr_entries.physical_page_count (stat_tiles.py:
--- physical_session_to_grimmory_shape), so an edit to either never needs a separate recompute step.
--- Entry-id-keyed (per-user), unlike linked_editions below — physical ownership isn't a catalog fact.
-CREATE TABLE IF NOT EXISTS physical_reading_sessions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    entry_id INTEGER NOT NULL REFERENCES tbr_entries(id) ON DELETE CASCADE,
-    start_time TEXT NOT NULL,
-    end_time TEXT NOT NULL,
-    start_page INTEGER NOT NULL,
-    end_page INTEGER NOT NULL
-);
-
--- Local cache of the Grimmory catalog, refreshed by app.library_check.
--- format mirrors books.format — lets the admin "In library" list split off audiobooks without a
--- per-book lookup.
-CREATE TABLE IF NOT EXISTS library_catalog (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT NOT NULL,
-    isbn13 TEXT,
-    isbn10 TEXT,
-    authors TEXT,
-    published_date TEXT,
-    grimmory_id INTEGER,
-    format TEXT
-);
-
--- Manual admin-asserted pairing between an audiobook and its ebook counterpart, both left as
--- separate Grimmory books (see AUDIOBOOKS_ENABLED in library_check.py). Bookkeeping for the admin
--- UI only — reading status/stats still come only from the ebook's own Grimmory data. Keyed by
--- Grimmory's own catalog ids (stable across catalog rebuilds), never library_catalog.id.
--- DEPRECATED as of DESIGN-multi-edition-refactor.md Phase 1, superseded by linked_editions below.
--- Kept dual-written to (main.py:api_admin_pair_audiobook) only for the Phase 1-3 transition window.
-CREATE TABLE IF NOT EXISTS audiobook_pairings (
-    audiobook_grimmory_id INTEGER PRIMARY KEY,
-    ebook_grimmory_id INTEGER NOT NULL
-);
-
--- Generalized replacement for audiobook_pairings — one row per non-ebook "linked edition" of a
--- book (audiobook today, physical planned). Catalog-id-keyed like audiobook_pairings was, not
--- local book_id-keyed, since an admin can pair an edition before any user has shelved the book.
--- edition_grimmory_id is this edition's own catalog id (PRIMARY KEY, one ebook per edition).
--- ebook_grimmory_id is the anchor it's linked to; format distinguishes the edition kind
--- ('AUDIOBOOK' today). UNIQUE(ebook_grimmory_id, format) caps it at one linked edition of a given
--- format per ebook. Physical ownership does NOT live here — see tbr_entries.owns_physical instead,
--- since it's a per-user fact, not a catalog one.
-CREATE TABLE IF NOT EXISTS linked_editions (
-    edition_grimmory_id INTEGER PRIMARY KEY,
-    ebook_grimmory_id INTEGER NOT NULL,
-    format TEXT NOT NULL,
-    UNIQUE(ebook_grimmory_id, format)
-);
-
--- Single-row table tracking the last catalog sync attempt.
-CREATE TABLE IF NOT EXISTS library_sync_state (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    last_synced_at TEXT,
-    last_error TEXT
-);
-
--- Single-row table holding the Grimmory connection settings, editable from /admin/settings.
-CREATE TABLE IF NOT EXISTS library_settings (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    base_url TEXT,
-    username TEXT,
-    password TEXT,
-    sync_interval_minutes INTEGER NOT NULL DEFAULT 60
-);
-
--- Single-row table holding book-search provider settings, editable from /admin/settings.
--- Separate from library_settings — this is about metadata search when adding a book, not the
--- library cross-check sync.
-CREATE TABLE IF NOT EXISTS search_settings (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    hardcover_api_key TEXT
-);
-
--- Single-row table holding a second, *admin-privileged* Grimmory account, editable from
--- /admin/settings — separate from library_settings' dedicated read-only sync account. Used by
--- app/grimmory_auth.py for the handful of actions that need Grimmory admin rights on a user's
--- behalf (managing content restrictions for the spice scale) — never persisted as a token, only
--- this username/password, and a fresh admin login happens on every call (see
--- app/grimmory_auth.py).
-CREATE TABLE IF NOT EXISTS grimmory_admin_settings (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    username TEXT,
-    password TEXT
-);
-
--- One row per (user, timeframe). v1 only ever creates 'year' rows (see SPEC.md > Goals — month/
--- week are a deferred follow-up); target_count is edited in place, since progress is computed
--- live from tbr_entries.finished_at rather than stored on the goal.
-CREATE TABLE IF NOT EXISTS goals (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    timeframe TEXT NOT NULL DEFAULT 'year',
-    target_count INTEGER NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE(user_id, timeframe)
-);
-
--- Local mirror of a book's Grimmory reading sessions (app.library_check.
--- get_or_fetch_reading_sessions), so a "finished" entry never needs to re-fetch/re-page its whole
--- session history on every book/stats page load. book_type is 'EBOOK'|'AUDIOBOOK' - which of the
--- entry's linked editions this session belongs to, since both share one entry_id (paired
--- audiobooks push status onto their ebook's entry, never their own). grimmory_session_id is
--- Grimmory's own session id, used to dedupe on import - never re-inserted once seen, so a
--- resync can't silently resurrect a tombstoned row. deleted_at is a soft-delete: Grimmory has no
--- API to edit/delete a session (confirmed empirically - bad sessions have needed direct DB
--- surgery on Grimmory's own database in the past), so BooKnook can only exclude a bad session
--- locally, never fix it upstream; NULL means active. Sessions are otherwise immutable once
--- imported - Grimmory has no edit endpoint either, so existing rows are never updated, only added.
-CREATE TABLE IF NOT EXISTS cached_reading_sessions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    entry_id INTEGER NOT NULL REFERENCES tbr_entries(id) ON DELETE CASCADE,
-    grimmory_session_id INTEGER NOT NULL,
-    book_type TEXT NOT NULL,
-    start_time TEXT NOT NULL,
-    end_time TEXT,
-    duration_seconds INTEGER,
-    end_progress REAL,
-    progress_delta REAL,
-    deleted_at TEXT,
-    UNIQUE(entry_id, grimmory_session_id, book_type)
-);
-
--- Marks an entry's cached sessions (per book_type) as complete for the finish recorded in
--- finished_at - a re-read or edited finish date no longer matches, so it re-fetches once.
-CREATE TABLE IF NOT EXISTS final_session_caches (
-    entry_id INTEGER NOT NULL REFERENCES tbr_entries(id) ON DELETE CASCADE,
-    book_type TEXT NOT NULL,
-    finished_at TEXT,
-    PRIMARY KEY (entry_id, book_type)
-);
-"""
 
 def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
     if db_path is None:
@@ -248,96 +23,6 @@ def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
     db_connection.row_factory = sqlite3.Row
     db_connection.execute("PRAGMA foreign_keys = ON")
     return db_connection
-
-
-def _add_column_if_missing(conn: sqlite3.Connection, alter_sql: str) -> None:
-    try:
-        conn.execute(alter_sql)
-    except sqlite3.OperationalError:
-        pass  # column already exists
-
-
-def init_db(db_connection: sqlite3.Connection) -> None:
-    db_connection.executescript(SCHEMA_SQL)
-    # Lightweight in-place migration for databases created before these columns existed —
-    # SCHEMA_SQL's CREATE TABLE IF NOT EXISTS won't add them to an already-existing table. Add a
-    # new call here (never edit an old one) when adding a column to an existing table.
-    _add_column_if_missing(db_connection, "ALTER TABLE users ADD COLUMN view_preference TEXT NOT NULL DEFAULT 'spine'")
-    _add_column_if_missing(db_connection, "ALTER TABLE books ADD COLUMN published_date TEXT")
-    _add_column_if_missing(db_connection, "ALTER TABLE library_catalog ADD COLUMN published_date TEXT")
-    _add_column_if_missing(db_connection, "ALTER TABLE users ADD COLUMN onboarded INTEGER NOT NULL DEFAULT 0")
-    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN finished_at TEXT")
-    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN started_at TEXT")
-    _add_column_if_missing(db_connection, "ALTER TABLE books ADD COLUMN page_count INTEGER")
-    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN rating INTEGER")
-    _add_column_if_missing(db_connection, "ALTER TABLE users ADD COLUMN grimmory_refresh_token TEXT")
-    _add_column_if_missing(db_connection, "ALTER TABLE users ADD COLUMN spice_level INTEGER NOT NULL DEFAULT 0")
-    _add_column_if_missing(db_connection, "ALTER TABLE books ADD COLUMN grimmory_book_id INTEGER")
-    _add_column_if_missing(
-        db_connection, "ALTER TABLE tbr_entries ADD COLUMN started_at_manual INTEGER NOT NULL DEFAULT 0"
-    )
-    _add_column_if_missing(
-        db_connection, "ALTER TABLE users ADD COLUMN calendar_view_preference TEXT NOT NULL DEFAULT 'grid'"
-    )
-    _add_column_if_missing(db_connection, "ALTER TABLE books ADD COLUMN cover_color TEXT")
-    _add_column_if_missing(db_connection, "ALTER TABLE library_catalog ADD COLUMN grimmory_id INTEGER")
-    _add_column_if_missing(db_connection, "ALTER TABLE users ADD COLUMN want_to_read_shelf_id INTEGER")
-    _add_column_if_missing(
-        db_connection, "ALTER TABLE users ADD COLUMN sync_to_device_enabled INTEGER NOT NULL DEFAULT 0"
-    )
-    _add_column_if_missing(db_connection, "ALTER TABLE users ADD COLUMN sync_to_device_shelf_id INTEGER")
-    # KOReader self-service sync removed 2026-07-29. A DB that already dropped these columns
-    # raises "no such column" here, not OperationalError, so that's caught too.
-    for column in ("koreader_username", "koreader_sync_enabled"):
-        try:
-            db_connection.execute(f"ALTER TABLE users DROP COLUMN {column}")
-        except sqlite3.OperationalError:
-            pass  # already dropped, or never existed on a fresh database
-    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN sort_order INTEGER")
-    _add_column_if_missing(db_connection, "ALTER TABLE books ADD COLUMN manual_match_grimmory_id INTEGER")
-    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN audiobook_progress_percent REAL")
-    _add_column_if_missing(db_connection, "ALTER TABLE books ADD COLUMN format TEXT")
-    _add_column_if_missing(db_connection, "ALTER TABLE library_catalog ADD COLUMN format TEXT")
-    _add_column_if_missing(
-        db_connection, "ALTER TABLE tbr_entries ADD COLUMN owns_physical INTEGER NOT NULL DEFAULT 0"
-    )
-    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN physical_page_count INTEGER")
-    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN reading_progress_percent REAL")
-    # One-time backfill of linked_editions from audiobook_pairings (DESIGN-multi-edition-refactor.md
-    # Phase 1) - INSERT OR IGNORE so re-running init_db never duplicates a row already backfilled or
-    # since written directly to linked_editions by the Phase 1 dual-write.
-    db_connection.execute(
-        """
-        INSERT OR IGNORE INTO linked_editions (edition_grimmory_id, ebook_grimmory_id, format)
-        SELECT audiobook_grimmory_id, ebook_grimmory_id, 'AUDIOBOOK' FROM audiobook_pairings
-        """
-    )
-    # A legacy row that collided with the UNIQUE(ebook_grimmory_id, format) constraint above (an
-    # ebook with two audiobooks already paired to it) got silently dropped from linked_editions -
-    # remove it here too so both tables agree on the one pairing that survived.
-    db_connection.execute(
-        """
-        DELETE FROM audiobook_pairings
-        WHERE audiobook_grimmory_id NOT IN (
-            SELECT edition_grimmory_id FROM linked_editions WHERE format = 'AUDIOBOOK'
-        )
-        """
-    )
-    # One-time backfill for wanted entries that predate sort_order, preserving today's added_at
-    # order. Only touches NULL rows, so it's a no-op after the first init_db() call.
-    db_connection.execute(
-        """
-        UPDATE tbr_entries
-        SET sort_order = ranked.rn
-        FROM (
-            SELECT id, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY added_at DESC) - 1 AS rn
-            FROM tbr_entries
-            WHERE status = 'wanted' AND sort_order IS NULL
-        ) AS ranked
-        WHERE tbr_entries.id = ranked.id
-        """
-    )
-    db_connection.commit()
 
 
 @dataclass
@@ -352,6 +37,7 @@ class User:
     want_to_read_shelf_id: Optional[int] = None
     sync_to_device_enabled: bool = False
     sync_to_device_shelf_id: Optional[int] = None
+    pace_window: str = "last_90"
 
 
 @dataclass
@@ -394,7 +80,7 @@ class TBREntryDetail:
     added_at: str
     book: Book
     owned: Optional[bool] = None
-    # Drives the "Audiobook available" badge (app.models.audiobook_pairings). None when `owned`
+    # Drives the "Audiobook available" badge (a paired audiobook edition). None when `owned`
     # is also None (library-check unconfigured).
     has_paired_audiobook: Optional[bool] = None
     finished_at: Optional[str] = None
@@ -450,29 +136,22 @@ class LibrarySyncState:
 
 
 @dataclass
-class LibrarySettings:
-    base_url: Optional[str]
+class ServiceAccount:
+    """The one Grimmory account BooKnook signs in with on its own (catalog, covers, spice scale)."""
+
     username: Optional[str]
     password: Optional[str]
-    sync_interval_minutes: int
 
-
-@dataclass
-class SearchSettings:
-    hardcover_api_key: Optional[str]
-
-
-@dataclass
-class GrimmoryAdminSettings:
-    username: Optional[str]
-    password: Optional[str]
+    @property
+    def is_complete(self) -> bool:
+        return bool(self.username and self.password)
 
 
 @dataclass
 class Goal:
     id: int
     user_id: int
-    timeframe: str
+    year: int
     target_count: int
     created_at: str
 
@@ -489,6 +168,7 @@ def _row_to_user(row: sqlite3.Row) -> User:
         want_to_read_shelf_id=row["want_to_read_shelf_id"],
         sync_to_device_enabled=bool(row["sync_to_device_enabled"]),
         sync_to_device_shelf_id=row["sync_to_device_shelf_id"],
+        pace_window=row["pace_window"],
     )
 
 
@@ -571,6 +251,11 @@ def set_calendar_view_preference(db_connection: sqlite3.Connection, user_id: int
     db_connection.commit()
 
 
+def set_pace_window(db_connection: sqlite3.Connection, user_id: int, window: str) -> None:
+    db_connection.execute("UPDATE users SET pace_window = ? WHERE id = ?", (window, user_id))
+    db_connection.commit()
+
+
 def set_onboarded(db_connection: sqlite3.Connection, user_id: int) -> None:
     db_connection.execute("UPDATE users SET onboarded = 1 WHERE id = ?", (user_id,))
     db_connection.commit()
@@ -580,7 +265,7 @@ def set_grimmory_refresh_token(
     db_connection: sqlite3.Connection, user_id: int, refresh_token: Optional[str]
 ) -> None:
     """Set to a new value on every successful login/refresh (Grimmory rotates refresh tokens on
-    each use — see app/grimmory_auth.py), or cleared to None once a refresh attempt is rejected,
+    each use — see app/sources/grimmory/auth.py), or cleared to None once a refresh attempt is rejected,
     so its presence means "believed valid," not "guaranteed valid until proven otherwise"."""
     db_connection.execute(
         "UPDATE users SET grimmory_refresh_token = ? WHERE id = ?", (refresh_token, user_id)
@@ -619,38 +304,59 @@ def set_sync_to_device_shelf_id(
 
 
 # --- books ---
+# A book's Grimmory id, manual-match flag and file format live on its main edition: the ebook,
+# else whichever edition it has. Book keeps them as plain fields so callers needn't join.
+_BOOK_COLUMNS = """
+    books.id AS book_id, books.title, books.author, books.isbn, books.cover_url,
+    books.published_date, books.page_count, books.cover_color,
+    main.source_id AS grimmory_book_id,
+    CASE WHEN main.manual THEN main.source_id END AS manual_match_grimmory_id,
+    main.format AS format"""
+_MAIN_EDITION_JOIN = """
+    LEFT JOIN editions main ON main.id = (
+        SELECT id FROM editions WHERE book_id = books.id ORDER BY kind != 'ebook', id LIMIT 1
+    )"""
 
 def get_book(db_connection: sqlite3.Connection, book_id: int) -> Optional[Book]:
-    row = db_connection.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
-    return _row_to_book(row) if row else None
+    row = db_connection.execute(
+        f"SELECT {_BOOK_COLUMNS} FROM books {_MAIN_EDITION_JOIN} WHERE books.id = ?", (book_id,)
+    ).fetchone()
+    return _row_to_book(row, id_column="book_id") if row else None
 
 
 def get_book_by_isbn(db_connection: sqlite3.Connection, isbn: str) -> Optional[Book]:
-    row = db_connection.execute("SELECT * FROM books WHERE isbn = ?", (isbn,)).fetchone()
-    return _row_to_book(row) if row else None
+    row = db_connection.execute(
+        f"SELECT {_BOOK_COLUMNS} FROM books {_MAIN_EDITION_JOIN} WHERE books.isbn = ?", (isbn,)
+    ).fetchone()
+    return _row_to_book(row, id_column="book_id") if row else None
 
 
 def list_books(db_connection: sqlite3.Connection) -> list[Book]:
-    rows = db_connection.execute("SELECT * FROM books ORDER BY id").fetchall()
-    return [_row_to_book(r) for r in rows]
+    rows = db_connection.execute(
+        f"SELECT {_BOOK_COLUMNS} FROM books {_MAIN_EDITION_JOIN} ORDER BY books.id"
+    ).fetchall()
+    return [_row_to_book(r, id_column="book_id") for r in rows]
 
 
 def find_book_id_claiming_grimmory_id(
     db_connection: sqlite3.Connection, grimmory_id: int, exclude_book_id: Optional[int] = None
 ) -> Optional[int]:
-    # Indexed WHERE query in place of a full-table Python scan (issue #17). A book's claim is its
-    # manual pin if set, else its auto-matched grimmory_book_id - mirrors find_owning_book_id's
-    # old per-row logic.
     row = db_connection.execute(
         """
-        SELECT id FROM books
-        WHERE (manual_match_grimmory_id = ? OR (manual_match_grimmory_id IS NULL AND grimmory_book_id = ?))
-          AND (? IS NULL OR id != ?)
-        LIMIT 1
+        SELECT book_id FROM editions
+        WHERE source = 'grimmory' AND source_id = ? AND kind = 'ebook' AND (? IS NULL OR book_id != ?)
         """,
-        (grimmory_id, grimmory_id, exclude_book_id, exclude_book_id),
+        (grimmory_id, exclude_book_id, exclude_book_id),
     ).fetchone()
-    return row["id"] if row else None
+    return row["book_id"] if row else None
+
+
+def find_book_id_for_grimmory_id(db_connection: sqlite3.Connection, grimmory_id: int) -> Optional[int]:
+    """The local book holding this Grimmory book as any edition."""
+    row = db_connection.execute(
+        "SELECT book_id FROM editions WHERE source = 'grimmory' AND source_id = ?", (grimmory_id,)
+    ).fetchone()
+    return row["book_id"] if row else None
 
 
 def create_book(
@@ -695,17 +401,15 @@ def list_all_tbr_entries(db_connection: sqlite3.Connection) -> list[TBREntry]:
 
 def list_tbr_entries_with_books(db_connection: sqlite3.Connection, user_id: int) -> list[TBREntryDetail]:
     rows = db_connection.execute(
-        """
+        f"""
         SELECT tbr_entries.id AS entry_id, tbr_entries.status, tbr_entries.added_at,
                tbr_entries.finished_at, tbr_entries.started_at, tbr_entries.started_at_manual,
                tbr_entries.rating, tbr_entries.sort_order, tbr_entries.audiobook_progress_percent,
                tbr_entries.owns_physical, tbr_entries.physical_page_count,
                tbr_entries.reading_progress_percent,
-               books.id AS book_id, books.title, books.author, books.isbn, books.cover_url,
-               books.published_date, books.page_count, books.grimmory_book_id, books.cover_color,
-               books.manual_match_grimmory_id, books.format
+               {_BOOK_COLUMNS}
         FROM tbr_entries
-        JOIN books ON books.id = tbr_entries.book_id
+        JOIN books ON books.id = tbr_entries.book_id {_MAIN_EDITION_JOIN}
         WHERE tbr_entries.user_id = ?
         ORDER BY tbr_entries.added_at DESC
         """,
@@ -734,12 +438,10 @@ def list_tbr_entries_with_books(db_connection: sqlite3.Connection, user_id: int)
 def list_aggregate_tbr(db_connection: sqlite3.Connection) -> list[AggregateTBREntry]:
     """All TBR entries across every user, deduplicated by book, with who wants each."""
     rows = db_connection.execute(
-        """
-        SELECT books.id AS book_id, books.title, books.author, books.isbn, books.cover_url,
-               books.published_date, books.page_count, books.grimmory_book_id, books.cover_color,
-               books.manual_match_grimmory_id, books.format, users.name AS user_name
+        f"""
+        SELECT {_BOOK_COLUMNS}, users.name AS user_name
         FROM tbr_entries
-        JOIN books ON books.id = tbr_entries.book_id
+        JOIN books ON books.id = tbr_entries.book_id {_MAIN_EDITION_JOIN}
         JOIN users ON users.id = tbr_entries.user_id
         ORDER BY books.title COLLATE NOCASE, users.name COLLATE NOCASE
         """
@@ -815,7 +517,7 @@ def set_wanted_order(db_connection: sqlite3.Connection, user_id: int, entry_ids:
     """Sets sort_order for each id in entry_ids to its index in that list (0 = first). Scoped to
     `WHERE user_id = ? AND status = 'wanted'` so a request can't reorder another user's entries or
     silently repurpose this to reorder a reading/finished entry, which ignores sort_order entirely
-    (see SCHEMA_SQL's comment on the column)."""
+    (see the column's comment in migrations.BASELINE_SCHEMA_SQL)."""
     db_connection.executemany(
         "UPDATE tbr_entries SET sort_order = ? WHERE id = ? AND user_id = ? AND status = 'wanted'",
         [(index, entry_id, user_id) for index, entry_id in enumerate(entry_ids)],
@@ -845,43 +547,58 @@ def set_book_page_count(db_connection: sqlite3.Connection, book_id: int, page_co
     db_connection.commit()
 
 
+def _main_edition_id(db_connection: sqlite3.Connection, book_id: int) -> Optional[int]:
+    row = db_connection.execute(
+        "SELECT id FROM editions WHERE book_id = ? ORDER BY kind != 'ebook', id LIMIT 1", (book_id,)
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def set_book_format(db_connection: sqlite3.Connection, book_id: int, book_format: Optional[str]) -> None:
-    db_connection.execute("UPDATE books SET format = ? WHERE id = ?", (book_format, book_id))
-    db_connection.commit()
+    edition_id = _main_edition_id(db_connection, book_id)
+    if edition_id is not None:
+        db_connection.execute("UPDATE editions SET format = ? WHERE id = ?", (book_format, edition_id))
+        db_connection.commit()
 
 
+# Function Name: set_book_grimmory_id
+# Description: Points a book's main edition at a Grimmory book, or removes it (None). Skipped when
+#   another local book already holds that Grimmory id, so one Grimmory book never has two copies.
+# Parameters:
+# - db_connection: Database connection.
+# - book_id (int): Local book id.
+# - grimmory_book_id (Optional[int]): Grimmory book id, or None to clear it.
+# - manual (Optional[bool]): Set or clear the admin-match flag; None keeps it as is.
+# Returns: Whether the book now holds that id (bool)
 def set_book_grimmory_id(
-    db_connection: sqlite3.Connection, book_id: int, grimmory_book_id: Optional[int]
-) -> None:
-    db_connection.execute(
-        "UPDATE books SET grimmory_book_id = ? WHERE id = ?", (grimmory_book_id, book_id)
-    )
-    db_connection.commit()
-
-
-def set_book_manual_match_grimmory_id(
-    db_connection: sqlite3.Connection, book_id: int, grimmory_book_id: Optional[int]
-) -> None:
-    db_connection.execute(
-        "UPDATE books SET manual_match_grimmory_id = ? WHERE id = ?", (grimmory_book_id, book_id)
-    )
-    db_connection.commit()
-
-
-def set_book_manual_match_and_grimmory_id(
     db_connection: sqlite3.Connection,
     book_id: int,
-    manual_match_grimmory_id: Optional[int],
     grimmory_book_id: Optional[int],
-) -> None:
-    """Sets both columns in a single UPDATE + commit — used by POST /api/admin/books/{id}/match
-    (match and unmatch) so the pin and its immediate effect on grimmory_book_id can never be left
-    inconsistent by a crash between two separate writes."""
-    db_connection.execute(
-        "UPDATE books SET manual_match_grimmory_id = ?, grimmory_book_id = ? WHERE id = ?",
-        (manual_match_grimmory_id, grimmory_book_id, book_id),
-    )
+    manual: Optional[bool] = None,
+) -> bool:
+    edition_id = _main_edition_id(db_connection, book_id)
+    if grimmory_book_id is None:
+        if edition_id is not None:
+            db_connection.execute("DELETE FROM editions WHERE id = ?", (edition_id,))
+            db_connection.commit()
+        return True
+    holder = find_book_id_for_grimmory_id(db_connection, grimmory_book_id)
+    if holder is not None and holder != book_id:
+        logger.warning("Grimmory book %s already belongs to book %s; not giving it to book %s",
+                       grimmory_book_id, holder, book_id)
+        return False
+    if edition_id is None:
+        db_connection.execute(
+            "INSERT INTO editions (book_id, kind, source_id, manual) VALUES (?, 'ebook', ?, ?)",
+            (book_id, grimmory_book_id, bool(manual)),
+        )
+    else:
+        db_connection.execute(
+            "UPDATE editions SET source_id = ?, manual = COALESCE(?, manual) WHERE id = ?",
+            (grimmory_book_id, manual, edition_id),
+        )
     db_connection.commit()
+    return True
 
 
 def set_tbr_entry_rating(db_connection: sqlite3.Connection, entry_id: int, rating: Optional[int]) -> None:
@@ -896,6 +613,34 @@ def set_tbr_entry_audiobook_progress_percent(
         "UPDATE tbr_entries SET audiobook_progress_percent = ? WHERE id = ?", (percent, entry_id)
     )
     db_connection.commit()
+
+
+def replace_daily_reading(db_connection: sqlite3.Connection, entry_id: int, days) -> None:
+    db_connection.execute("DELETE FROM daily_reading WHERE entry_id = ?", (entry_id,))
+    db_connection.executemany(
+        """
+        INSERT INTO daily_reading (entry_id, day, pages, seconds, estimated,
+            ebook_pages, ebook_seconds, audiobook_pages, audiobook_seconds, physical_pages, physical_seconds)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (entry_id, d.day.isoformat(), d.pages, d.seconds, int(d.estimated),
+             *(value for source in ("ebook", "audiobook", "physical") for value in d.by_source.get(source, (0.0, 0))))
+            for d in days
+        ],
+    )
+    db_connection.commit()
+
+
+def list_daily_reading(db_connection: sqlite3.Connection, user_id: int) -> list[sqlite3.Row]:
+    return db_connection.execute(
+        """
+        SELECT d.*
+        FROM daily_reading d JOIN tbr_entries e ON e.id = d.entry_id
+        WHERE e.user_id = ? ORDER BY d.day, d.entry_id
+        """,
+        (user_id,),
+    ).fetchall()
 
 
 def set_tbr_entry_reading_progress_percent(
@@ -923,7 +668,9 @@ def set_tbr_entry_physical_page_count(
     db_connection.commit()
 
 
-# --- physical_reading_sessions ---
+# --- reading_sessions ---
+# One table for ebook, audiobook and physical sessions (`source`). Callers still use book_type
+# "EBOOK"/"AUDIOBOOK" for Grimmory rows; it maps to source "ebook"/"audiobook".
 
 
 def _row_to_physical_reading_session(row: sqlite3.Row) -> PhysicalReadingSession:
@@ -947,8 +694,8 @@ def add_physical_reading_session(
 ) -> PhysicalReadingSession:
     cur = db_connection.execute(
         """
-        INSERT INTO physical_reading_sessions (entry_id, start_time, end_time, start_page, end_page)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO reading_sessions (entry_id, source, start_time, end_time, start_page, end_page)
+        VALUES (?, 'physical', ?, ?, ?, ?)
         """,
         (entry_id, start_time, end_time, start_page, end_page),
     )
@@ -960,7 +707,7 @@ def get_physical_reading_session(
     db_connection: sqlite3.Connection, session_id: int
 ) -> Optional[PhysicalReadingSession]:
     row = db_connection.execute(
-        "SELECT * FROM physical_reading_sessions WHERE id = ?", (session_id,)
+        "SELECT * FROM reading_sessions WHERE id = ? AND source = 'physical'", (session_id,)
     ).fetchone()
     return _row_to_physical_reading_session(row) if row else None
 
@@ -969,7 +716,7 @@ def list_physical_reading_sessions(
     db_connection: sqlite3.Connection, entry_id: int
 ) -> list[PhysicalReadingSession]:
     rows = db_connection.execute(
-        "SELECT * FROM physical_reading_sessions WHERE entry_id = ? ORDER BY start_time",
+        "SELECT * FROM reading_sessions WHERE entry_id = ? AND source = 'physical' ORDER BY start_time, id",
         (entry_id,),
     ).fetchall()
     return [_row_to_physical_reading_session(r) for r in rows]
@@ -985,9 +732,9 @@ def update_physical_reading_session(
 ) -> None:
     db_connection.execute(
         """
-        UPDATE physical_reading_sessions
+        UPDATE reading_sessions
         SET start_time = ?, end_time = ?, start_page = ?, end_page = ?
-        WHERE id = ?
+        WHERE id = ? AND source = 'physical'
         """,
         (start_time, end_time, start_page, end_page, session_id),
     )
@@ -995,19 +742,16 @@ def update_physical_reading_session(
 
 
 def delete_physical_reading_session(db_connection: sqlite3.Connection, session_id: int) -> None:
-    db_connection.execute("DELETE FROM physical_reading_sessions WHERE id = ?", (session_id,))
+    db_connection.execute("DELETE FROM reading_sessions WHERE id = ? AND source = 'physical'", (session_id,))
     db_connection.commit()
 
 
-# --- cached_reading_sessions ---
-
-
 def _row_to_cached_session_dict(row: sqlite3.Row) -> dict:
-    # Grimmory-shaped, matching library_check.fetch_reading_sessions_for_book's raw dicts, so
-    # stat_tiles.py's session functions need no changes to consume either source.
+    # Grimmory-shaped, matching api.fetch_reading_sessions_for_book's raw dicts, so stat_tiles.py
+    # consumes cached and freshly fetched sessions alike.
     return {
         "id": row["grimmory_session_id"],
-        "bookType": row["book_type"],
+        "bookType": row["source"].upper(),
         "startTime": row["start_time"],
         "endTime": row["end_time"],
         "durationSeconds": row["duration_seconds"],
@@ -1017,13 +761,12 @@ def _row_to_cached_session_dict(row: sqlite3.Row) -> dict:
 
 
 # Function Name: add_cached_reading_sessions
-# Description: Bulk-imports raw Grimmory session dicts, ignoring any already cached (by
-#   grimmory_session_id) so a tombstoned or already-seen row is never re-inserted.
+# Description: Imports raw Grimmory sessions, skipping any already stored (even hidden ones).
 # Parameters:
 # - db_connection: Database connection.
 # - entry_id (int): Local TBR entry these sessions belong to.
-# - book_type (str): "EBOOK" or "AUDIOBOOK" - which of the entry's editions these came from.
-# - sessions (list[dict]): Raw Grimmory session dicts (library_check.fetch_reading_sessions_for_book).
+# - book_type (str): "EBOOK" or "AUDIOBOOK".
+# - sessions (list[dict]): Raw Grimmory session dicts.
 # Returns: None
 def add_cached_reading_sessions(
     db_connection: sqlite3.Connection, entry_id: int, book_type: str, sessions: list[dict]
@@ -1031,8 +774,8 @@ def add_cached_reading_sessions(
     rows = [
         (
             entry_id,
+            book_type.lower(),
             session["id"],
-            book_type,
             session.get("startTime"),
             session.get("endTime"),
             session.get("durationSeconds"),
@@ -1046,8 +789,8 @@ def add_cached_reading_sessions(
         return
     db_connection.executemany(
         """
-        INSERT OR IGNORE INTO cached_reading_sessions
-            (entry_id, grimmory_session_id, book_type, start_time, end_time, duration_seconds,
+        INSERT OR IGNORE INTO reading_sessions
+            (entry_id, source, grimmory_session_id, start_time, end_time, duration_seconds,
              end_progress, progress_delta)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
@@ -1057,7 +800,7 @@ def add_cached_reading_sessions(
 
 
 # Function Name: list_cached_reading_sessions
-# Description: Active (non-tombstoned) cached sessions for one entry/edition, Grimmory-shaped.
+# Description: Visible Grimmory sessions for one entry/edition, Grimmory-shaped.
 # Parameters:
 # - db_connection: Database connection.
 # - entry_id (int): Local TBR entry id.
@@ -1068,18 +811,18 @@ def list_cached_reading_sessions(
 ) -> list[dict]:
     rows = db_connection.execute(
         """
-        SELECT * FROM cached_reading_sessions
-        WHERE entry_id = ? AND book_type = ? AND deleted_at IS NULL
-        ORDER BY start_time
+        SELECT * FROM reading_sessions
+        WHERE entry_id = ? AND source = ? AND deleted_at IS NULL
+        ORDER BY start_time, id
         """,
-        (entry_id, book_type),
+        (entry_id, book_type.lower()),
     ).fetchall()
     return [_row_to_cached_session_dict(row) for row in rows]
 
 
 # Function Name: soft_delete_cached_reading_session
-# Description: Tombstones one cached session so it's excluded from every read and never
-#   resurrected by a future import, without erasing the row (deleted_at timestamp for investigation).
+# Description: Hides a Grimmory session, with any fragments sharing its start time (they show as
+#   one merged session); rows stay so a resync can't re-add them.
 # Parameters:
 # - db_connection: Database connection.
 # - entry_id (int): Local TBR entry id.
@@ -1091,10 +834,13 @@ def soft_delete_cached_reading_session(
 ) -> None:
     db_connection.execute(
         """
-        UPDATE cached_reading_sessions SET deleted_at = datetime('now')
-        WHERE entry_id = ? AND grimmory_session_id = ? AND book_type = ?
+        UPDATE reading_sessions SET deleted_at = datetime('now')
+        WHERE entry_id = ? AND source = ? AND deleted_at IS NULL AND start_time = (
+            SELECT start_time FROM reading_sessions
+            WHERE entry_id = ? AND source = ? AND grimmory_session_id = ?
+        )
         """,
-        (entry_id, grimmory_session_id, book_type),
+        (entry_id, book_type.lower(), entry_id, book_type.lower(), grimmory_session_id),
     )
     db_connection.commit()
 
@@ -1133,54 +879,6 @@ def mark_session_cache_final(db_connection: sqlite3.Connection, entry_id: int, b
         (book_type, entry_id),
     )
     db_connection.commit()
-
-
-# Function Name: group_duplicate_reading_sessions
-# Description: Merges sessions that share an identical start_time within the same book_type -
-#   a confirmed Grimmory bug (see library_check.py's AUDIOBOOKS_ENABLED comment) that fragments
-#   one real listening/reading stretch into many rows, all stamped with the stretch's original
-#   start instead of their own. Each burst collapses into its latest-ending row (duration_seconds
-#   and progress_delta summed across the group - preserves total time exactly, only reduces row
-#   count), the rest hard-deleted. Manual/explicit only, never run automatically as part of
-#   import - see app/main.py's api_group_duplicate_sessions for why this is restricted to
-#   "finished" entries only.
-# Parameters:
-# - db_connection: Database connection.
-# - entry_id (int): Local TBR entry id.
-# Returns: Number of rows removed (int)
-def group_duplicate_reading_sessions(db_connection: sqlite3.Connection, entry_id: int) -> int:
-    rows = db_connection.execute(
-        """
-        SELECT id, book_type, start_time, end_time, duration_seconds, progress_delta
-        FROM cached_reading_sessions
-        WHERE entry_id = ? AND deleted_at IS NULL
-        """,
-        (entry_id,),
-    ).fetchall()
-
-    groups: dict[tuple[str, str], list[sqlite3.Row]] = {}
-    for row in rows:
-        groups.setdefault((row["book_type"], row["start_time"]), []).append(row)
-
-    removed_ids: list[int] = []
-    for group in groups.values():
-        if len(group) < 2:
-            continue
-        survivor = max(group, key=lambda r: r["end_time"] or "")
-        total_duration = sum(r["duration_seconds"] or 0 for r in group)
-        total_delta = sum(r["progress_delta"] or 0 for r in group) or None
-        db_connection.execute(
-            "UPDATE cached_reading_sessions SET duration_seconds = ?, progress_delta = ? WHERE id = ?",
-            (total_duration, total_delta, survivor["id"]),
-        )
-        removed_ids += [r["id"] for r in group if r["id"] != survivor["id"]]
-
-    if removed_ids:
-        db_connection.executemany(
-            "DELETE FROM cached_reading_sessions WHERE id = ?", [(i,) for i in removed_ids]
-        )
-    db_connection.commit()
-    return len(removed_ids)
 
 
 # --- library_catalog / library_sync_state ---
@@ -1237,114 +935,93 @@ def search_library_catalog(
     return [_row_to_library_catalog_entry(r) for r in rows]
 
 
-def set_audiobook_pairing(
-    db_connection: sqlite3.Connection, audiobook_grimmory_id: int, ebook_grimmory_id: int
-) -> None:
+# --- audiobook pairing: a book's audiobook edition, set by an admin ---
+
+
+# Function Name: pair_audiobook
+# Description: Makes a Grimmory audiobook the audiobook edition of the book holding an ebook,
+#   moving it off any earlier pairing.
+# Parameters:
+# - db_connection: Database connection.
+# - audiobook_grimmory_id (int): The audiobook's Grimmory book id.
+# - book_id (int): Local book that holds the ebook.
+# Returns: None. Raises sqlite3.IntegrityError if that book already has another audiobook.
+def pair_audiobook(db_connection: sqlite3.Connection, audiobook_grimmory_id: int, book_id: int) -> None:
+    try:
+        db_connection.execute(
+            """
+            INSERT INTO editions (book_id, kind, source_id, format, manual)
+            VALUES (?, 'audiobook', ?, 'AUDIOBOOK', 1)
+            ON CONFLICT (source, source_id) DO UPDATE SET book_id = excluded.book_id
+            """,
+            (book_id, audiobook_grimmory_id),
+        )
+    except sqlite3.IntegrityError:
+        db_connection.rollback()
+        raise
+    db_connection.commit()
+
+
+def unpair_audiobook(db_connection: sqlite3.Connection, audiobook_grimmory_id: int) -> None:
     db_connection.execute(
-        """
-        INSERT INTO audiobook_pairings (audiobook_grimmory_id, ebook_grimmory_id) VALUES (?, ?)
-        ON CONFLICT(audiobook_grimmory_id) DO UPDATE SET ebook_grimmory_id = excluded.ebook_grimmory_id
-        """,
-        (audiobook_grimmory_id, ebook_grimmory_id),
+        "DELETE FROM editions WHERE source = 'grimmory' AND source_id = ? AND kind = 'audiobook' AND manual = 1",
+        (audiobook_grimmory_id,),
     )
     db_connection.commit()
 
 
-def clear_audiobook_pairing(db_connection: sqlite3.Connection, audiobook_grimmory_id: int) -> None:
-    db_connection.execute(
-        "DELETE FROM audiobook_pairings WHERE audiobook_grimmory_id = ?", (audiobook_grimmory_id,)
-    )
-    db_connection.commit()
+_PAIRS_SQL = """
+    SELECT a.source_id AS edition_grimmory_id, e.source_id AS ebook_grimmory_id, a.format
+    FROM editions a JOIN editions e ON e.book_id = a.book_id AND e.kind = 'ebook'
+    WHERE a.kind = 'audiobook'
+"""
 
 
 def get_audiobook_pairings(db_connection: sqlite3.Connection) -> dict[int, int]:
-    rows = db_connection.execute(
-        "SELECT audiobook_grimmory_id, ebook_grimmory_id FROM audiobook_pairings"
-    ).fetchall()
-    return {row["audiobook_grimmory_id"]: row["ebook_grimmory_id"] for row in rows}
-
-
-# --- linked_editions (Phase 1 generalization of audiobook_pairings - see
-# DESIGN-multi-edition-refactor.md) ---
-
-
-def set_linked_edition(
-    db_connection: sqlite3.Connection, edition_grimmory_id: int, ebook_grimmory_id: int, format: str
-) -> None:
-    db_connection.execute(
-        """
-        INSERT INTO linked_editions (edition_grimmory_id, ebook_grimmory_id, format) VALUES (?, ?, ?)
-        ON CONFLICT(edition_grimmory_id) DO UPDATE SET ebook_grimmory_id = excluded.ebook_grimmory_id,
-                                                        format = excluded.format
-        """,
-        (edition_grimmory_id, ebook_grimmory_id, format),
-    )
-    db_connection.commit()
-
-
-def clear_linked_edition(db_connection: sqlite3.Connection, edition_grimmory_id: int) -> None:
-    db_connection.execute(
-        "DELETE FROM linked_editions WHERE edition_grimmory_id = ?", (edition_grimmory_id,)
-    )
-    db_connection.commit()
+    """Audiobook Grimmory id -> its paired ebook's Grimmory id."""
+    rows = db_connection.execute(_PAIRS_SQL).fetchall()
+    return {row["edition_grimmory_id"]: row["ebook_grimmory_id"] for row in rows}
 
 
 def get_linked_editions(db_connection: sqlite3.Connection) -> list[LinkedEdition]:
-    rows = db_connection.execute(
-        "SELECT edition_grimmory_id, ebook_grimmory_id, format FROM linked_editions"
-    ).fetchall()
-    return [
-        LinkedEdition(
-            edition_grimmory_id=row["edition_grimmory_id"],
-            ebook_grimmory_id=row["ebook_grimmory_id"],
-            format=row["format"],
-        )
-        for row in rows
-    ]
+    rows = db_connection.execute(_PAIRS_SQL).fetchall()
+    return [LinkedEdition(row["edition_grimmory_id"], row["ebook_grimmory_id"], row["format"]) for row in rows]
 
 
 def get_linked_editions_for_ebook(
     db_connection: sqlite3.Connection, ebook_grimmory_id: int
 ) -> list[LinkedEdition]:
-    rows = db_connection.execute(
-        "SELECT edition_grimmory_id, ebook_grimmory_id, format FROM linked_editions WHERE ebook_grimmory_id = ?",
-        (ebook_grimmory_id,),
-    ).fetchall()
-    return [
-        LinkedEdition(
-            edition_grimmory_id=row["edition_grimmory_id"],
-            ebook_grimmory_id=row["ebook_grimmory_id"],
-            format=row["format"],
-        )
-        for row in rows
-    ]
+    rows = db_connection.execute(_PAIRS_SQL + " AND e.source_id = ?", (ebook_grimmory_id,)).fetchall()
+    return [LinkedEdition(row["edition_grimmory_id"], row["ebook_grimmory_id"], row["format"]) for row in rows]
 
 
-# These four tables (library_sync_state, library_settings, search_settings,
-# grimmory_admin_settings) are each a single always-id=1 config row - _get_singleton_row/
-# _upsert_singleton share that shape so each get_*/set_* pair below is just column names.
-
-def _get_singleton_row(conn: sqlite3.Connection, table: str, columns: str = "*") -> Optional[sqlite3.Row]:
-    return conn.execute(f"SELECT {columns} FROM {table} WHERE id = 1").fetchone()
+# --- settings: one key/value table for deployment-wide configuration ---
 
 
-def _upsert_singleton(conn: sqlite3.Connection, table: str, values: dict) -> None:
-    columns = list(values.keys())
-    assignments = ", ".join(f"{col} = excluded.{col}" for col in columns)
-    conn.execute(
-        f"INSERT INTO {table} (id, {', '.join(columns)}) "
-        f"VALUES (1, {', '.join('?' for _ in columns)}) "
-        f"ON CONFLICT(id) DO UPDATE SET {assignments}",
-        tuple(values.values()),
-    )
-    conn.commit()
+def get_setting(db_connection: sqlite3.Connection, key: str) -> Optional[str]:
+    row = db_connection.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def set_settings(db_connection: sqlite3.Connection, values: dict[str, Optional[str]]) -> None:
+    """Writes several settings in one transaction; a None value removes the key."""
+    for key, value in values.items():
+        if value is None:
+            db_connection.execute("DELETE FROM settings WHERE key = ?", (key,))
+        else:
+            db_connection.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+    db_connection.commit()
 
 
 def get_library_sync_state(db_connection: sqlite3.Connection) -> Optional[LibrarySyncState]:
-    row = _get_singleton_row(db_connection, "library_sync_state", "last_synced_at, last_error")
-    if row is None:
+    synced_at = get_setting(db_connection, "catalog_sync.last_synced_at")
+    error = get_setting(db_connection, "catalog_sync.last_error")
+    if synced_at is None and error is None:
         return None
-    return LibrarySyncState(last_synced_at=row["last_synced_at"], last_error=row["last_error"])
+    return LibrarySyncState(last_synced_at=synced_at, last_error=error)
 
 
 def set_library_sync_state(
@@ -1352,74 +1029,36 @@ def set_library_sync_state(
     last_synced_at: Optional[str] = None,
     last_error: Optional[str] = None,
 ) -> None:
-    _upsert_singleton(
-        db_connection,
-        "library_sync_state",
-        {"last_synced_at": last_synced_at, "last_error": last_error},
-    )
+    set_settings(db_connection, {"catalog_sync.last_synced_at": last_synced_at, "catalog_sync.last_error": last_error})
 
 
-# --- library_settings ---
-
-def get_library_settings(db_connection: sqlite3.Connection) -> Optional[LibrarySettings]:
-    row = _get_singleton_row(db_connection, "library_settings")
-    if row is None:
+def get_service_account(db_connection: sqlite3.Connection) -> Optional[ServiceAccount]:
+    username = get_setting(db_connection, "service_account.username")
+    password = get_setting(db_connection, "service_account.password")
+    if username is None and password is None:
         return None
-    return LibrarySettings(
-        base_url=row["base_url"],
-        username=row["username"],
-        password=row["password"],
-        sync_interval_minutes=row["sync_interval_minutes"],
-    )
+    return ServiceAccount(username=username, password=password)
 
 
-def set_library_settings(
-    db_connection: sqlite3.Connection,
-    base_url: Optional[str],
-    username: Optional[str],
-    password: Optional[str],
-    sync_interval_minutes: int,
-) -> None:
-    _upsert_singleton(
-        db_connection,
-        "library_settings",
-        {
-            "base_url": base_url,
-            "username": username,
-            "password": password,
-            "sync_interval_minutes": sync_interval_minutes,
-        },
-    )
+def set_service_account(db_connection: sqlite3.Connection, username: Optional[str], password: Optional[str]) -> None:
+    set_settings(db_connection, {"service_account.username": username, "service_account.password": password})
 
 
-# --- search_settings ---
-
-def get_search_settings(db_connection: sqlite3.Connection) -> Optional[SearchSettings]:
-    row = _get_singleton_row(db_connection, "search_settings")
-    if row is None:
-        return None
-    return SearchSettings(hardcover_api_key=row["hardcover_api_key"])
+def get_sync_interval_minutes(db_connection: sqlite3.Connection) -> Optional[int]:
+    value = get_setting(db_connection, "catalog_sync.interval_minutes")
+    return int(value) if value is not None else None
 
 
-def set_search_settings(db_connection: sqlite3.Connection, hardcover_api_key: Optional[str]) -> None:
-    _upsert_singleton(db_connection, "search_settings", {"hardcover_api_key": hardcover_api_key})
+def set_sync_interval_minutes(db_connection: sqlite3.Connection, minutes: int) -> None:
+    set_settings(db_connection, {"catalog_sync.interval_minutes": str(minutes)})
 
 
-# --- grimmory_admin_settings ---
-
-def get_grimmory_admin_settings(db_connection: sqlite3.Connection) -> Optional[GrimmoryAdminSettings]:
-    row = _get_singleton_row(db_connection, "grimmory_admin_settings")
-    if row is None:
-        return None
-    return GrimmoryAdminSettings(username=row["username"], password=row["password"])
+def get_hardcover_api_key(db_connection: sqlite3.Connection) -> Optional[str]:
+    return get_setting(db_connection, "hardcover.api_key")
 
 
-def set_grimmory_admin_settings(
-    db_connection: sqlite3.Connection, username: Optional[str], password: Optional[str]
-) -> None:
-    _upsert_singleton(
-        db_connection, "grimmory_admin_settings", {"username": username, "password": password}
-    )
+def set_hardcover_api_key(db_connection: sqlite3.Connection, api_key: Optional[str]) -> None:
+    set_settings(db_connection, {"hardcover.api_key": api_key})
 
 
 # --- goals ---
@@ -1428,37 +1067,33 @@ def _row_to_goal(row: sqlite3.Row) -> Goal:
     return Goal(
         id=row["id"],
         user_id=row["user_id"],
-        timeframe=row["timeframe"],
+        year=row["year"],
         target_count=row["target_count"],
         created_at=row["created_at"],
     )
 
 
-def get_goal(db_connection: sqlite3.Connection, user_id: int, timeframe: str = "year") -> Optional[Goal]:
+def get_goal(db_connection: sqlite3.Connection, user_id: int, year: int) -> Optional[Goal]:
     row = db_connection.execute(
-        "SELECT * FROM goals WHERE user_id = ? AND timeframe = ?", (user_id, timeframe)
+        "SELECT * FROM goals WHERE user_id = ? AND year = ?", (user_id, year)
     ).fetchone()
     return _row_to_goal(row) if row else None
 
 
-def upsert_goal(
-    db_connection: sqlite3.Connection, user_id: int, timeframe: str, target_count: int
-) -> Goal:
-    """Creates the goal, or updates its target in place — editing never resets progress, since
-    progress is computed live from tbr_entries.finished_at rather than stored on the goal."""
+def list_goal_years(db_connection: sqlite3.Connection, user_id: int) -> list[int]:
+    rows = db_connection.execute("SELECT year FROM goals WHERE user_id = ?", (user_id,)).fetchall()
+    return [row["year"] for row in rows]
+
+
+def upsert_goal(db_connection: sqlite3.Connection, user_id: int, year: int, target_count: int) -> Goal:
+    """Creates the year's goal, or updates its target in place (progress is computed, not stored)."""
     db_connection.execute(
         """
-        INSERT INTO goals (user_id, timeframe, target_count) VALUES (?, ?, ?)
-        ON CONFLICT(user_id, timeframe) DO UPDATE SET target_count = excluded.target_count
+        INSERT INTO goals (user_id, year, target_count) VALUES (?, ?, ?)
+        ON CONFLICT(user_id, year) DO UPDATE SET target_count = excluded.target_count
         """,
-        (user_id, timeframe, target_count),
+        (user_id, year, target_count),
     )
     db_connection.commit()
-    return get_goal(db_connection, user_id, timeframe)
+    return get_goal(db_connection, user_id, year)
 
-
-if __name__ == "__main__":
-    _db_connection = get_connection()
-    init_db(_db_connection)
-    _db_connection.close()
-    print("Database initialized.")

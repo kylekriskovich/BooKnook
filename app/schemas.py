@@ -1,4 +1,4 @@
-"""Pydantic response models for the JSON API (see the /api/* routes in app/main.py).
+"""Pydantic response models for the JSON API (see the /api/* routes in app/routes/).
 
 Mirrors the dataclasses in app/models.py and the ad hoc dicts stat_tiles/reading_calendar return,
 giving them a stable typed shape for the frontend. Secrets (grimmory_refresh_token, stored
@@ -7,9 +7,11 @@ passwords/API keys) are never included — settings responses only ever expose w
 from __future__ import annotations
 
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
+
+from app import dates
 
 
 class MeOut(BaseModel):
@@ -20,6 +22,7 @@ class MeOut(BaseModel):
     onboarded: bool
     spice_level: int
     is_admin: bool
+    capabilities: list[str]  # app.sources.base.Capability values the library supports
 
 
 class BookOut(BaseModel):
@@ -47,6 +50,7 @@ class TBREntryOut(BaseModel):
     owns_physical: bool = False
     physical_page_count: Optional[int] = None
     predicted_month: Optional[str] = None
+    predicted_finish: Optional[date] = None  # wanted queue only; drives the year-end line
 
 
 class PhysicalReadingSessionOut(BaseModel):
@@ -59,13 +63,13 @@ class PhysicalReadingSessionOut(BaseModel):
 
 class SessionLogEntryOut(BaseModel):
     """One row of the book detail page's merged, newest-first session log - ebook/audiobook rows
-    come from cached_reading_sessions (id is Grimmory's own session id), physical rows from
-    physical_reading_sessions (id is that table's own id). `source` disambiguates the id space for
+    come from reading_sessions with id = Grimmory's own session id, physical rows with id = the
+    row's own id. `source` disambiguates the id space for
     the delete action, since the two are otherwise unrelated integers. `pages` is exact for
     physical (end_page - start_page), an estimate from progress_delta * book.page_count for ebook
     (same method as stat_tiles.session_page_delta), and always None for audiobook - Grimmory
     never tracks audiobook position in pages."""
-    source: str  # "ebook" | "audiobook" | "physical"
+    source: Literal["ebook", "audiobook", "physical"]
     id: int
     start_time: str
     end_time: Optional[str] = None
@@ -89,7 +93,7 @@ class HomeOut(BaseModel):
 
 class GoalOut(BaseModel):
     id: int
-    timeframe: str
+    year: int
     target_count: int
 
 
@@ -105,28 +109,102 @@ class StatTileGroupsOut(BaseModel):
     highlights: list[StatTileOut]
 
 
+class StatPeriodOut(BaseModel):
+    key: str  # week, month, year, all
+    title: str
+    tiles: list[StatTileOut]
+
+
+class InsightBarOut(BaseModel):
+    key: str
+    label: str
+    value: float  # pages, or seconds for time of day
+    display: str
+
+
+class MonthInsightOut(BaseModel):
+    month: int
+    label: str
+    pages: float
+    pages_per_day: float
+    ebook: float
+    audiobook: float
+    physical: float
+
+
 class StatsOut(BaseModel):
     year: int
+    # Years with a goal or a finished book, plus the current year; newest first.
+    years: list[int]
     goal: Optional[GoalOut] = None
     finished_count: int
     tile_groups: StatTileGroupsOut
+    periods: list[StatPeriodOut] = []  # relative to today, whichever year is shown
+    formats: list[InsightBarOut] = []  # pages by edition over the year shown
+    months: list[MonthInsightOut] = []
+    weekdays: list[InsightBarOut] = []
+    times_of_day: list[InsightBarOut] = []
 
 
-class BurndownPointOut(BaseModel):
+class GoalBookOut(BaseModel):
+    entry_id: int
+    title: str
+    cover_url: Optional[str] = None
+
+
+class GoalMonthOut(BaseModel):
+    month: int
+    label: str
+    books: list[GoalBookOut]
+    pages: int
+    estimated: bool
+    cumulative_books: int
+    # The goal's share up to the end of this month; None without a goal.
+    target_cumulative: Optional[int] = None
+    future: bool
+
+
+class GoalPageOut(BaseModel):
+    year: int
+    years: list[int]
+    is_current: bool
+    goal: Optional[GoalOut] = None
+    finished_count: int
+    months: list[GoalMonthOut]
+    # Year in review, once the year is over.
+    review: list[StatTileOut]
+
+
+class BookDayOut(BaseModel):
     date: date
-    remaining_percent: int
+    pages: float  # page-equivalents gained that day
+    # The same, by edition; all zero when `estimated` (spread over the span, no sessions).
+    ebook: float = 0
+    audiobook: float = 0
+    physical: float = 0
+    estimated: bool = False
+
+
+class EditionShareOut(BaseModel):
+    source: str  # ebook | audiobook | physical
+    pages: int
+    seconds: int
 
 
 class BookDetailOut(BaseModel):
     entry: TBREntryOut
-    # Time-spent-by-medium tiles stay split (Decision 6); audiobook_tiles is empty if unpaired.
+    # Time-spent-by-medium tiles stay split; audiobook_tiles is empty if unpaired.
     tiles: list[StatTileOut]
     audiobook_tiles: list[StatTileOut] = []
-    # Progress and burndown are unified across every linked edition instead (Decision 5).
-    burndown: list[BurndownPointOut]
-    burndown_day_span: int
     progress_percent: Optional[float] = None
+    # Book length the ledger uses: the physical copy's page count when owned, else page_count.
+    length: Optional[int] = None
     estimated_page: Optional[int] = None
+    # "Find your spot": current progress as a page of the reader's own physical copy.
+    physical_page: Optional[int] = None
+    days: list[BookDayOut] = []
+    editions: list[EditionShareOut] = []
+    projected_finish: Optional[date] = None
 
 
 class CalendarBookOut(BaseModel):
@@ -194,6 +272,16 @@ class SearchOut(BaseModel):
     show_more: bool = False
 
 
+class PaceOut(BaseModel):
+    pages_per_day: float
+    window: str  # the window used; differs from pace_window after a fallback
+    label: str
+
+
+class PaceWindowIn(BaseModel):
+    window: Literal["last_30", "last_90", "year_average", "last_year"]
+
+
 class SettingsOut(BaseModel):
     goal: Optional[GoalOut] = None
     goal_year: int
@@ -206,6 +294,8 @@ class SettingsOut(BaseModel):
     want_to_read_shelf_id: Optional[int] = None
     sync_to_device_enabled: bool = False
     sync_to_device_shelf_id: Optional[int] = None
+    pace_window: str
+    pace: Optional[PaceOut] = None
 
 
 class SyncResultOut(BaseModel):
@@ -219,7 +309,7 @@ class ShelfOptionOut(BaseModel):
 
 class ShelfOptionsOut(BaseModel):
     shelves: list[ShelfOptionOut]
-    # "reconnect_needed" | not-configured | a LibraryCheckUnavailable message - always 200, never raised.
+    # "reconnect_needed" | not-configured | a GrimmoryError message - always 200, never raised.
     error: Optional[str] = None
 
 
@@ -241,6 +331,8 @@ class AdminEntryOut(BaseModel):
     author: Optional[str] = None
     cover_url: Optional[str] = None
     wanted_by: list[str]
+    # needed_entries only: the earliest predicted start among the readers who want it.
+    needed_by: Optional[date] = None
     # Grimmory's own catalog id - unset for needed_entries (no match yet).
     grimmory_id: Optional[int] = None
     manually_matched: bool = False
@@ -258,21 +350,14 @@ class AdminOut(BaseModel):
     last_error: Optional[str] = None
 
 
-class LibrarySettingsOut(BaseModel):
-    base_url: Optional[str] = None
-    username: Optional[str] = None
-    password_set: bool
-    sync_interval_minutes: int
-
-
-class GrimmoryAdminSettingsOut(BaseModel):
+class ServiceAccountOut(BaseModel):
     username: Optional[str] = None
     password_set: bool
 
 
 class AdminSettingsOut(BaseModel):
-    library_settings: Optional[LibrarySettingsOut] = None
-    grimmory_admin_settings: Optional[GrimmoryAdminSettingsOut] = None
+    service_account: Optional[ServiceAccountOut] = None
+    sync_interval_minutes: int
     hardcover_api_key_set: bool
     default_sync_interval_minutes: int
 
@@ -289,10 +374,12 @@ class LoginIn(BaseModel):
 
 class OnboardingIn(BaseModel):
     target_count: Optional[int] = None
+    year: Optional[int] = None
 
 
 class GoalIn(BaseModel):
-    target_count: int
+    target_count: int = Field(gt=0)
+    year: int
 
 
 class SyncIn(BaseModel):
@@ -340,7 +427,7 @@ class TBRPhysicalPageCountIn(BaseModel):
     # None clears it - unlike the secret-settings "blank means unchanged" convention elsewhere,
     # this field has no other way to signal "I know it and it's actually unset" vs "leave it alone",
     # so this endpoint always overwrites with whatever's sent, no leave-unchanged semantics.
-    physical_page_count: Optional[int] = None
+    physical_page_count: Optional[int] = Field(None, gt=0)
 
 
 class PhysicalReadingSessionIn(BaseModel):
@@ -348,6 +435,19 @@ class PhysicalReadingSessionIn(BaseModel):
     end_time: str
     start_page: int
     end_page: int
+
+    @model_validator(mode="after")
+    def _check_order(self) -> "PhysicalReadingSessionIn":
+        start, end = dates.parse_instant(self.start_time), dates.parse_instant(self.end_time)
+        if start is None or end is None:
+            raise ValueError("Start and end times must be valid times")
+        if end <= start:
+            raise ValueError("End time must be after the start time")
+        if self.start_page < 0:
+            raise ValueError("Start page can't be negative")
+        if self.end_page <= self.start_page:
+            raise ValueError("End page must be after the start page")
+        return self
 
 
 class ReorderIn(BaseModel):
@@ -358,24 +458,18 @@ class ReorderIn(BaseModel):
 
 
 class ViewPreferenceIn(BaseModel):
-    view: str
+    view: Literal["spine", "cover"]
 
 
 class CalendarViewPreferenceIn(BaseModel):
-    view: str
+    view: Literal["grid", "list"]
 
 
-class LibrarySettingsIn(BaseModel):
-    base_url: str = ""
+class ServiceAccountIn(BaseModel):
     username: str = ""
     password: str = ""
-    sync_interval_minutes: int = 60
+    sync_interval_minutes: int = Field(60, gt=0)
 
 
 class HardcoverSettingsIn(BaseModel):
     hardcover_api_key: str = ""
-
-
-class GrimmoryAdminSettingsIn(BaseModel):
-    username: str = ""
-    password: str = ""

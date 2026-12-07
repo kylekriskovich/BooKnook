@@ -2,7 +2,6 @@
 	import { invalidateAll } from '$app/navigation';
 	import { api, unwrap } from '$lib/api/client';
 	import type { components } from '$lib/api/schema';
-	import { auth } from '$lib/stores/auth.svelte';
 	import type { TBREntry } from '$lib/utils/entries';
 	import { formatDuration, formatWhen } from '$lib/utils/dates';
 
@@ -11,7 +10,7 @@
 
 	// Merged, newest-first (server-sorted) log across every source a book can have sessions from.
 	// Ebook/audiobook rows are delete-only (Grimmory has no session edit/delete API - see
-	// app/models.py:cached_reading_sessions); a physical row's edit reuses
+	// the reading_sessions table); a physical row's edit reuses
 	// PhysicalReadingSessionsSection's own form via onEditPhysical rather than duplicating one here.
 	let {
 		entry,
@@ -25,50 +24,11 @@
 
 	let popoverEl = $state<HTMLDivElement>();
 	let removingKey = $state<string | null>(null);
-	let grouping = $state(false);
-	let confirmingGroup = $state(false);
 
 	// Grimmory session ids and physical session ids are unrelated integer spaces - source
 	// disambiguates them, so a row's key (and the delete endpoint's path) needs both.
 	function rowKey(row: SessionLogEntry): string {
 		return `${row.source}:${row.id}`;
-	}
-
-	// A confirmed Grimmory bug fragments one real listening/reading stretch into many rows that
-	// all share the stretch's original start_time (see app/models.py:group_duplicate_reading_sessions).
-	// Detected here only to decide whether to offer the grouping action - the actual merge always
-	// happens server-side against the full, current data.
-	let hasBursts = $derived(
-		(() => {
-			const counts = new Map<string, number>();
-			for (const row of sessions) {
-				if (row.source === 'physical') continue;
-				const key = `${row.source}:${row.start_time}`;
-				counts.set(key, (counts.get(key) ?? 0) + 1);
-			}
-			return [...counts.values()].some((count) => count > 1);
-		})()
-	);
-	// Only offered once a book is finished (a still-"reading" one can have a burst split across
-	// multiple live fetches, so merging mid-stream risks collapsing an incomplete stretch) and only
-	// to the admin - same UI-shortcut convention as everywhere else is_admin is checked (see
-	// app/main.py:_is_admin's docstring); this is a visibility hint, not real access control, since
-	// the endpoint itself has no admin check either.
-	let canGroup = $derived(entry.status === 'finished' && hasBursts && auth.user?.is_admin);
-
-	async function confirmGroup() {
-		grouping = true;
-		try {
-			unwrap(
-				await api.POST('/api/tbr/{entry_id}/sessions/group', {
-					params: { path: { entry_id: entry.id } }
-				})
-			);
-			await invalidateAll();
-		} finally {
-			grouping = false;
-			confirmingGroup = false;
-		}
 	}
 
 	function sourceLabel(source: string): string {
@@ -133,30 +93,6 @@
 <div bind:this={popoverEl} id="session-log-{entry.id}" popover class="sheet">
 	<div class="sheet-handle"></div>
 	<div class="sheet-title">Session log</div>
-
-	{#if canGroup}
-		<div class="settings-form">
-			{#if confirmingGroup}
-				<p class="error">
-					This permanently merges duplicate-looking sessions into one per burst, summing their
-					time (no listening/reading time is lost). You'll no longer be able to delete an
-					individual session within a merged burst on its own. This can't be undone.
-				</p>
-				<div class="dates-edit-actions">
-					<button type="button" class="btn btn-accent" disabled={grouping} onclick={confirmGroup}>
-						{grouping ? 'Merging…' : 'Confirm merge'}
-					</button>
-					<button type="button" class="btn btn-ghost" onclick={() => (confirmingGroup = false)}>
-						Cancel
-					</button>
-				</div>
-			{:else}
-				<button type="button" class="btn btn-ghost" onclick={() => (confirmingGroup = true)}>
-					Group duplicate sessions
-				</button>
-			{/if}
-		</div>
-	{/if}
 
 	{#if sessions.length}
 		<div class="settings-list">

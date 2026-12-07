@@ -1,8 +1,11 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
+	import { api, unwrap } from '$lib/api/client';
 	import BookHeader from '$lib/components/BookHeader.svelte';
 	import PhysicalOwnershipSection from '$lib/components/PhysicalOwnershipSection.svelte';
 	import PhysicalReadingSessionsSection from '$lib/components/PhysicalReadingSessionsSection.svelte';
 	import ProgressSection from '$lib/components/ProgressSection.svelte';
+	import ReadingChart from '$lib/components/ReadingChart.svelte';
 	import ReadingDatesSection from '$lib/components/ReadingDatesSection.svelte';
 	import SessionLogModal from '$lib/components/SessionLogModal.svelte';
 	import StatTileGrid from '$lib/components/StatTileGrid.svelte';
@@ -17,6 +20,17 @@
 	// Owned here, not inside ReadingDatesSection, because PhysicalOwnershipSection (a separate
 	// component, rendered above it) needs to show/hide in lockstep with the same edit mode.
 	let editingDates = $state(false);
+
+	let removing = $state(false);
+	async function removeAbandoned() {
+		removing = true;
+		try {
+			unwrap(await api.POST('/api/tbr/{entry_id}/remove', { params: { path: { entry_id: entry.id } } }));
+			await goto('/home');
+		} finally {
+			removing = false;
+		}
+	}
 	$effect(() => {
 		entryId; // dependency only - reset edit mode whenever the viewed book actually changes
 		editingDates = false;
@@ -35,6 +49,21 @@
 	</a>
 	<!-- Title already shown by BookHeader below, right next to the cover - not repeated here. -->
 	<div class="list-header-spacer"></div>
+	{#if entry.status === 'abandoned'}
+		<button
+			type="button"
+			class="iconbtn iconbtn-danger"
+			aria-label="Remove from Abandoned"
+			disabled={removing}
+			onclick={removeAbandoned}
+		>
+			<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true">
+				<path
+					d="M280-120q-33 0-56.5-23.5T200-200v-520h-40v-80h200v-40h240v40h200v80h-40v520q0 33-23.5 56.5T680-120H280Zm400-600H280v520h400v-520ZM360-280h80v-360h-80v360Zm160 0h80v-360h-80v360Z"
+				/>
+			</svg>
+		</button>
+	{/if}
 	{#if entry.owns_physical}
 		<button
 			type="button"
@@ -95,9 +124,22 @@
 		progressPercent={data.detail.progress_percent}
 		estimatedPage={data.detail.estimated_page}
 		pageCount={entry.book.page_count}
-		burndown={data.detail.burndown}
-		burndownDaySpan={data.detail.burndown_day_span}
+		physicalPage={data.detail.physical_page}
+		physicalPageCount={entry.physical_page_count}
 	/>
+
+	{#if data.detail.days.length || data.detail.editions.length}
+		<div class="settings-section">
+			<div class="settings-section-title">Pages read</div>
+			<ReadingChart
+				days={data.detail.days}
+				editions={data.detail.editions}
+				length={data.detail.length}
+				projectedFinish={data.detail.projected_finish}
+				today={data.today}
+			/>
+		</div>
+	{/if}
 
 	{#if entry.has_paired_audiobook}
 		<input type="radio" name="book-view" id="book-view-reading" class="view-radio" checked />

@@ -2,8 +2,10 @@
 	import { goto } from '$app/navigation';
 	import { api, unwrap } from '$lib/api/client';
 	import { auth } from '$lib/stores/auth.svelte';
+	import { localDateString } from '$lib/utils/dates';
 
-	const year = new Date().getFullYear();
+	const today = localDateString(new Date());
+	const year = Number(today.slice(0, 4));
 	let targetCount = $state('');
 	let submitting = $state(false);
 
@@ -22,7 +24,8 @@
 			const parsed = !skipGoal && targetCount.trim() ? Number(targetCount) : undefined;
 			const me = unwrap(
 				await api.POST('/api/onboarding', {
-					body: { target_count: parsed && parsed > 0 ? parsed : undefined }
+					params: { query: { today } },
+					body: { target_count: parsed && parsed > 0 ? parsed : undefined, year }
 				})
 			);
 			auth.set(me);

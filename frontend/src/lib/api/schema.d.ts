@@ -4,23 +4,6 @@
  */
 
 export interface paths {
-    "/health": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Health */
-        get: operations["health_health_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/login": {
         parameters: {
             query?: never;
@@ -72,57 +55,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/home": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Api Home */
-        get: operations["api_home_api_home_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/shelf/{status}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Api Shelf */
-        get: operations["api_shelf_api_shelf__status__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/shelf/wanted/reorder": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Api Reorder Wanted Shelf */
-        post: operations["api_reorder_wanted_shelf_api_shelf_wanted_reorder_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/onboarding": {
         parameters: {
             query?: never;
@@ -140,6 +72,160 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/preferences/view": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Set View Preference */
+        post: operations["api_set_view_preference_api_preferences_view_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/preferences/calendar-view": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Set Calendar View Preference */
+        post: operations["api_set_calendar_view_preference_api_preferences_calendar_view_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Admin */
+        get: operations["api_admin_api_admin_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/library-sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Admin Library Sync */
+        post: operations["api_admin_library_sync_api_admin_library_sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/library-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Admin Library Search */
+        get: operations["api_admin_library_search_api_admin_library_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/books/{book_id}/match": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Admin Match Book */
+        post: operations["api_admin_match_book_api_admin_books__book_id__match_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/audiobooks/{audiobook_grimmory_id}/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Admin Pair Audiobook */
+        post: operations["api_admin_pair_audiobook_api_admin_audiobooks__audiobook_grimmory_id__pair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Admin Settings */
+        get: operations["api_admin_settings_api_admin_settings_get"];
+        put?: never;
+        /** Api Admin Settings Save */
+        post: operations["api_admin_settings_save_api_admin_settings_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/settings/hardcover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Admin Settings Save Hardcover */
+        post: operations["api_admin_settings_save_hardcover_api_admin_settings_hardcover_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/book/{entry_id}": {
         parameters: {
             query?: never;
@@ -149,177 +235,6 @@ export interface paths {
         };
         /** Api Book Detail */
         get: operations["api_book_detail_api_book__entry_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/stats": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Api Stats */
-        get: operations["api_stats_api_stats_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/calendar": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Api Calendar */
-        get: operations["api_calendar_api_calendar_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/settings": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Api Settings */
-        get: operations["api_settings_api_settings_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/settings/goal": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Api Settings Goal */
-        post: operations["api_settings_goal_api_settings_goal_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/settings/sync": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Api Settings Sync */
-        post: operations["api_settings_sync_api_settings_sync_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/settings/shelves": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Api Settings Shelves */
-        get: operations["api_settings_shelves_api_settings_shelves_get"];
-        put?: never;
-        /** Api Settings Shelves Update */
-        post: operations["api_settings_shelves_update_api_settings_shelves_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/settings/spice": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Api Settings Spice */
-        post: operations["api_settings_spice_api_settings_spice_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/search/library": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Api Search Library */
-        get: operations["api_search_library_api_search_library_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/search": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Api Search */
-        get: operations["api_search_api_search_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/search/more": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Api Search More */
-        get: operations["api_search_more_api_search_more_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -499,66 +414,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/tbr/{entry_id}/sessions/group": {
+    "/api/goals": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
-        put?: never;
-        /** Api Group Duplicate Sessions */
-        post: operations["api_group_duplicate_sessions_api_tbr__entry_id__sessions_group_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/preferences/view": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Api Set View Preference */
-        post: operations["api_set_view_preference_api_preferences_view_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/preferences/calendar-view": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Api Set Calendar View Preference */
-        post: operations["api_set_calendar_view_preference_api_preferences_calendar_view_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Api Admin */
-        get: operations["api_admin_api_admin_get"];
+        /** Api Goals */
+        get: operations["api_goals_api_goals_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -567,32 +431,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/admin/library-sync": {
+    "/api/search/library": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
-        put?: never;
-        /** Api Admin Library Sync */
-        post: operations["api_admin_library_sync_api_admin_library_sync_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin/library-search": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Api Admin Library Search */
-        get: operations["api_admin_library_search_api_admin_library_search_get"];
+        /** Api Search Library */
+        get: operations["api_search_library_api_search_library_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -601,7 +448,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/admin/books/{book_id}/match": {
+    "/api/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Search */
+        get: operations["api_search_api_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/search/more": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Search More */
+        get: operations["api_search_more_api_search_more_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Settings */
+        get: operations["api_settings_api_settings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/pace": {
         parameters: {
             query?: never;
             header?: never;
@@ -610,15 +508,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Api Admin Match Book */
-        post: operations["api_admin_match_book_api_admin_books__book_id__match_post"];
+        /** Api Settings Pace */
+        post: operations["api_settings_pace_api_settings_pace_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/admin/audiobooks/{audiobook_grimmory_id}/pair": {
+    "/api/settings/goal": {
         parameters: {
             query?: never;
             header?: never;
@@ -627,33 +525,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Api Admin Pair Audiobook */
-        post: operations["api_admin_pair_audiobook_api_admin_audiobooks__audiobook_grimmory_id__pair_post"];
+        /** Api Settings Goal */
+        post: operations["api_settings_goal_api_settings_goal_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/admin/settings": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Api Admin Settings */
-        get: operations["api_admin_settings_api_admin_settings_get"];
-        put?: never;
-        /** Api Admin Settings Save */
-        post: operations["api_admin_settings_save_api_admin_settings_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin/settings/hardcover": {
+    "/api/settings/sync": {
         parameters: {
             query?: never;
             header?: never;
@@ -662,15 +542,33 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Api Admin Settings Save Hardcover */
-        post: operations["api_admin_settings_save_hardcover_api_admin_settings_hardcover_post"];
+        /** Api Settings Sync */
+        post: operations["api_settings_sync_api_settings_sync_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/admin/settings/grimmory-admin": {
+    "/api/settings/shelves": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Settings Shelves */
+        get: operations["api_settings_shelves_api_settings_shelves_get"];
+        put?: never;
+        /** Api Settings Shelves Update */
+        post: operations["api_settings_shelves_update_api_settings_shelves_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/spice": {
         parameters: {
             query?: never;
             header?: never;
@@ -679,8 +577,110 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Api Admin Settings Save Grimmory Admin */
-        post: operations["api_admin_settings_save_grimmory_admin_api_admin_settings_grimmory_admin_post"];
+        /** Api Settings Spice */
+        post: operations["api_settings_spice_api_settings_spice_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/home": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Home */
+        get: operations["api_home_api_home_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shelf/{status}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Shelf */
+        get: operations["api_shelf_api_shelf__status__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shelf/wanted/reorder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Reorder Wanted Shelf */
+        post: operations["api_reorder_wanted_shelf_api_shelf_wanted_reorder_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Stats */
+        get: operations["api_stats_api_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/calendar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Calendar */
+        get: operations["api_calendar_api_calendar_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Health */
+        get: operations["health_health_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -703,6 +703,8 @@ export interface components {
             cover_url?: string | null;
             /** Wanted By */
             wanted_by: string[];
+            /** Needed By */
+            needed_by?: string | null;
             /** Grimmory Id */
             grimmory_id?: number | null;
             /**
@@ -740,12 +742,43 @@ export interface components {
         };
         /** AdminSettingsOut */
         AdminSettingsOut: {
-            library_settings?: components["schemas"]["LibrarySettingsOut"] | null;
-            grimmory_admin_settings?: components["schemas"]["GrimmoryAdminSettingsOut"] | null;
+            service_account?: components["schemas"]["ServiceAccountOut"] | null;
+            /** Sync Interval Minutes */
+            sync_interval_minutes: number;
             /** Hardcover Api Key Set */
             hardcover_api_key_set: boolean;
             /** Default Sync Interval Minutes */
             default_sync_interval_minutes: number;
+        };
+        /** BookDayOut */
+        BookDayOut: {
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Pages */
+            pages: number;
+            /**
+             * Ebook
+             * @default 0
+             */
+            ebook: number;
+            /**
+             * Audiobook
+             * @default 0
+             */
+            audiobook: number;
+            /**
+             * Physical
+             * @default 0
+             */
+            physical: number;
+            /**
+             * Estimated
+             * @default false
+             */
+            estimated: boolean;
         };
         /** BookDetailOut */
         BookDetailOut: {
@@ -757,14 +790,26 @@ export interface components {
              * @default []
              */
             audiobook_tiles: components["schemas"]["StatTileOut"][];
-            /** Burndown */
-            burndown: components["schemas"]["BurndownPointOut"][];
-            /** Burndown Day Span */
-            burndown_day_span: number;
             /** Progress Percent */
             progress_percent?: number | null;
+            /** Length */
+            length?: number | null;
             /** Estimated Page */
             estimated_page?: number | null;
+            /** Physical Page */
+            physical_page?: number | null;
+            /**
+             * Days
+             * @default []
+             */
+            days: components["schemas"]["BookDayOut"][];
+            /**
+             * Editions
+             * @default []
+             */
+            editions: components["schemas"]["EditionShareOut"][];
+            /** Projected Finish */
+            projected_finish?: string | null;
         };
         /** BookOut */
         BookOut: {
@@ -811,16 +856,6 @@ export interface components {
             /** Lane */
             lane: number;
         };
-        /** BurndownPointOut */
-        BurndownPointOut: {
-            /**
-             * Date
-             * Format: date
-             */
-            date: string;
-            /** Remaining Percent */
-            remaining_percent: number;
-        };
         /** CalendarBookOut */
         CalendarBookOut: {
             /** Id */
@@ -855,8 +890,11 @@ export interface components {
         };
         /** CalendarViewPreferenceIn */
         CalendarViewPreferenceIn: {
-            /** View */
-            view: string;
+            /**
+             * View
+             * @enum {string}
+             */
+            view: "grid" | "list";
         };
         /**
          * DayCellOut
@@ -884,39 +922,74 @@ export interface components {
             /** Bar Entry Ids */
             bar_entry_ids: (number | null)[];
         };
+        /** EditionShareOut */
+        EditionShareOut: {
+            /** Source */
+            source: string;
+            /** Pages */
+            pages: number;
+            /** Seconds */
+            seconds: number;
+        };
+        /** GoalBookOut */
+        GoalBookOut: {
+            /** Entry Id */
+            entry_id: number;
+            /** Title */
+            title: string;
+            /** Cover Url */
+            cover_url?: string | null;
+        };
         /** GoalIn */
         GoalIn: {
             /** Target Count */
             target_count: number;
+            /** Year */
+            year: number;
+        };
+        /** GoalMonthOut */
+        GoalMonthOut: {
+            /** Month */
+            month: number;
+            /** Label */
+            label: string;
+            /** Books */
+            books: components["schemas"]["GoalBookOut"][];
+            /** Pages */
+            pages: number;
+            /** Estimated */
+            estimated: boolean;
+            /** Cumulative Books */
+            cumulative_books: number;
+            /** Target Cumulative */
+            target_cumulative?: number | null;
+            /** Future */
+            future: boolean;
         };
         /** GoalOut */
         GoalOut: {
             /** Id */
             id: number;
-            /** Timeframe */
-            timeframe: string;
+            /** Year */
+            year: number;
             /** Target Count */
             target_count: number;
         };
-        /** GrimmoryAdminSettingsIn */
-        GrimmoryAdminSettingsIn: {
-            /**
-             * Username
-             * @default
-             */
-            username: string;
-            /**
-             * Password
-             * @default
-             */
-            password: string;
-        };
-        /** GrimmoryAdminSettingsOut */
-        GrimmoryAdminSettingsOut: {
-            /** Username */
-            username?: string | null;
-            /** Password Set */
-            password_set: boolean;
+        /** GoalPageOut */
+        GoalPageOut: {
+            /** Year */
+            year: number;
+            /** Years */
+            years: number[];
+            /** Is Current */
+            is_current: boolean;
+            goal?: components["schemas"]["GoalOut"] | null;
+            /** Finished Count */
+            finished_count: number;
+            /** Months */
+            months: components["schemas"]["GoalMonthOut"][];
+            /** Review */
+            review: components["schemas"]["StatTileOut"][];
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -936,39 +1009,16 @@ export interface components {
             /** Shelves */
             shelves: components["schemas"]["ShelfOut"][];
         };
-        /** LibrarySettingsIn */
-        LibrarySettingsIn: {
-            /**
-             * Base Url
-             * @default
-             */
-            base_url: string;
-            /**
-             * Username
-             * @default
-             */
-            username: string;
-            /**
-             * Password
-             * @default
-             */
-            password: string;
-            /**
-             * Sync Interval Minutes
-             * @default 60
-             */
-            sync_interval_minutes: number;
-        };
-        /** LibrarySettingsOut */
-        LibrarySettingsOut: {
-            /** Base Url */
-            base_url?: string | null;
-            /** Username */
-            username?: string | null;
-            /** Password Set */
-            password_set: boolean;
-            /** Sync Interval Minutes */
-            sync_interval_minutes: number;
+        /** InsightBarOut */
+        InsightBarOut: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Value */
+            value: number;
+            /** Display */
+            display: string;
         };
         /** LoginIn */
         LoginIn: {
@@ -993,11 +1043,49 @@ export interface components {
             spice_level: number;
             /** Is Admin */
             is_admin: boolean;
+            /** Capabilities */
+            capabilities: string[];
+        };
+        /** MonthInsightOut */
+        MonthInsightOut: {
+            /** Month */
+            month: number;
+            /** Label */
+            label: string;
+            /** Pages */
+            pages: number;
+            /** Pages Per Day */
+            pages_per_day: number;
+            /** Ebook */
+            ebook: number;
+            /** Audiobook */
+            audiobook: number;
+            /** Physical */
+            physical: number;
         };
         /** OnboardingIn */
         OnboardingIn: {
             /** Target Count */
             target_count?: number | null;
+            /** Year */
+            year?: number | null;
+        };
+        /** PaceOut */
+        PaceOut: {
+            /** Pages Per Day */
+            pages_per_day: number;
+            /** Window */
+            window: string;
+            /** Label */
+            label: string;
+        };
+        /** PaceWindowIn */
+        PaceWindowIn: {
+            /**
+             * Window
+             * @enum {string}
+             */
+            window: "last_30" | "last_90" | "year_average" | "last_year";
         };
         /** PhysicalReadingSessionIn */
         PhysicalReadingSessionIn: {
@@ -1066,19 +1154,47 @@ export interface components {
             /** Grimmory Id */
             grimmory_id?: number | null;
         };
+        /** ServiceAccountIn */
+        ServiceAccountIn: {
+            /**
+             * Username
+             * @default
+             */
+            username: string;
+            /**
+             * Password
+             * @default
+             */
+            password: string;
+            /**
+             * Sync Interval Minutes
+             * @default 60
+             */
+            sync_interval_minutes: number;
+        };
+        /** ServiceAccountOut */
+        ServiceAccountOut: {
+            /** Username */
+            username?: string | null;
+            /** Password Set */
+            password_set: boolean;
+        };
         /**
          * SessionLogEntryOut
          * @description One row of the book detail page's merged, newest-first session log - ebook/audiobook rows
-         *     come from cached_reading_sessions (id is Grimmory's own session id), physical rows from
-         *     physical_reading_sessions (id is that table's own id). `source` disambiguates the id space for
+         *     come from reading_sessions with id = Grimmory's own session id, physical rows with id = the
+         *     row's own id. `source` disambiguates the id space for
          *     the delete action, since the two are otherwise unrelated integers. `pages` is exact for
          *     physical (end_page - start_page), an estimate from progress_delta * book.page_count for ebook
          *     (same method as stat_tiles.session_page_delta), and always None for audiobook - Grimmory
          *     never tracks audiobook position in pages.
          */
         SessionLogEntryOut: {
-            /** Source */
-            source: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "ebook" | "audiobook" | "physical";
             /** Id */
             id: number;
             /** Start Time */
@@ -1120,6 +1236,9 @@ export interface components {
             sync_to_device_enabled: boolean;
             /** Sync To Device Shelf Id */
             sync_to_device_shelf_id?: number | null;
+            /** Pace Window */
+            pace_window: string;
+            pace?: components["schemas"]["PaceOut"] | null;
         };
         /** ShelfOptionOut */
         ShelfOptionOut: {
@@ -1180,6 +1299,15 @@ export interface components {
             /** Error */
             error?: string | null;
         };
+        /** StatPeriodOut */
+        StatPeriodOut: {
+            /** Key */
+            key: string;
+            /** Title */
+            title: string;
+            /** Tiles */
+            tiles: components["schemas"]["StatTileOut"][];
+        };
         /** StatTileGroupsOut */
         StatTileGroupsOut: {
             /** Overview */
@@ -1202,10 +1330,37 @@ export interface components {
         StatsOut: {
             /** Year */
             year: number;
+            /** Years */
+            years: number[];
             goal?: components["schemas"]["GoalOut"] | null;
             /** Finished Count */
             finished_count: number;
             tile_groups: components["schemas"]["StatTileGroupsOut"];
+            /**
+             * Periods
+             * @default []
+             */
+            periods: components["schemas"]["StatPeriodOut"][];
+            /**
+             * Formats
+             * @default []
+             */
+            formats: components["schemas"]["InsightBarOut"][];
+            /**
+             * Months
+             * @default []
+             */
+            months: components["schemas"]["MonthInsightOut"][];
+            /**
+             * Weekdays
+             * @default []
+             */
+            weekdays: components["schemas"]["InsightBarOut"][];
+            /**
+             * Times Of Day
+             * @default []
+             */
+            times_of_day: components["schemas"]["InsightBarOut"][];
         };
         /** SyncIn */
         SyncIn: {
@@ -1296,6 +1451,8 @@ export interface components {
             physical_page_count?: number | null;
             /** Predicted Month */
             predicted_month?: string | null;
+            /** Predicted Finish */
+            predicted_finish?: string | null;
         };
         /** TBRPhysicalIn */
         TBRPhysicalIn: {
@@ -1322,8 +1479,11 @@ export interface components {
         };
         /** ViewPreferenceIn */
         ViewPreferenceIn: {
-            /** View */
-            view: string;
+            /**
+             * View
+             * @enum {string}
+             */
+            view: "spine" | "cover";
         };
     };
     responses: never;
@@ -1334,26 +1494,6 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    health_health_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-        };
-    };
     api_login_api_login_post: {
         parameters: {
             query?: never;
@@ -1425,106 +1565,11 @@ export interface operations {
             };
         };
     };
-    api_home_api_home_get: {
-        parameters: {
-            query?: {
-                today?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HomeOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_shelf_api_shelf__status__get: {
-        parameters: {
-            query?: {
-                today?: string;
-            };
-            header?: never;
-            path: {
-                status: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ShelfOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_reorder_wanted_shelf_api_shelf_wanted_reorder_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ReorderIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ShelfOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     api_onboarding_api_onboarding_post: {
         parameters: {
-            query?: never;
+            query?: {
+                today?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1542,6 +1587,301 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_set_view_preference_api_preferences_view_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ViewPreferenceIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_set_calendar_view_preference_api_preferences_calendar_view_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalendarViewPreferenceIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_admin_api_admin_get: {
+        parameters: {
+            query?: {
+                today?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_admin_library_sync_api_admin_library_sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    api_admin_library_search_api_admin_library_search_get: {
+        parameters: {
+            query?: {
+                q?: string;
+                exclude_audiobooks?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_admin_match_book_api_admin_books__book_id__match_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                book_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminMatchIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_admin_pair_audiobook_api_admin_audiobooks__audiobook_grimmory_id__pair_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                audiobook_grimmory_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminPairAudiobookIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_admin_settings_api_admin_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSettingsOut"];
+                };
+            };
+        };
+    };
+    api_admin_settings_save_api_admin_settings_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServiceAccountIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSettingsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_admin_settings_save_hardcover_api_admin_settings_hardcover_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HardcoverSettingsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSettingsOut"];
                 };
             };
             /** @description Validation Error */
@@ -1575,345 +1915,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BookDetailOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_stats_api_stats_get: {
-        parameters: {
-            query?: {
-                today?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["StatsOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_calendar_api_calendar_get: {
-        parameters: {
-            query?: {
-                month?: string;
-                today?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CalendarOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_settings_api_settings_get: {
-        parameters: {
-            query?: {
-                today?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_settings_goal_api_settings_goal_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["GoalIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GoalOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_settings_sync_api_settings_sync_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SyncIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SyncResultOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_settings_shelves_api_settings_shelves_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ShelfOptionsOut"];
-                };
-            };
-        };
-    };
-    api_settings_shelves_update_api_settings_shelves_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ShelfSyncSettingsIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ShelfSyncSettingsOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_settings_spice_api_settings_spice_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SpiceIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SpiceResultOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_search_library_api_search_library_get: {
-        parameters: {
-            query?: {
-                q?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SearchOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_search_api_search_get: {
-        parameters: {
-            query?: {
-                q?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SearchOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_search_more_api_search_more_get: {
-        parameters: {
-            query?: {
-                q?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SearchOut"];
                 };
             };
             /** @description Validation Error */
@@ -2263,7 +2264,7 @@ export interface operations {
             header?: never;
             path: {
                 entry_id: number;
-                source: string;
+                source: "physical" | "ebook" | "audiobook";
                 session_id: number;
             };
             cookie?: never;
@@ -2288,102 +2289,12 @@ export interface operations {
             };
         };
     };
-    api_group_duplicate_sessions_api_tbr__entry_id__sessions_group_post: {
+    api_goals_api_goals_get: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                entry_id: number;
+            query?: {
+                year?: number | null;
+                today?: string;
             };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionLogEntryOut"][];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_set_view_preference_api_preferences_view_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ViewPreferenceIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_set_calendar_view_preference_api_preferences_calendar_view_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CalendarViewPreferenceIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    api_admin_api_admin_get: {
-        parameters: {
-            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
@@ -2396,34 +2307,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AdminOut"];
+                    "application/json": components["schemas"]["GoalPageOut"];
                 };
             };
-        };
-    };
-    api_admin_library_sync_api_admin_library_sync_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            204: {
+            /** @description Validation Error */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };
-    api_admin_library_search_api_admin_library_search_get: {
+    api_search_library_api_search_library_get: {
         parameters: {
             query?: {
                 q?: string;
-                exclude_audiobooks?: boolean;
             };
             header?: never;
             path?: never;
@@ -2451,27 +2352,25 @@ export interface operations {
             };
         };
     };
-    api_admin_match_book_api_admin_books__book_id__match_post: {
+    api_search_api_search_get: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                book_id: number;
+            query?: {
+                q?: string;
             };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AdminMatchIn"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
-            204: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["SearchOut"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -2484,27 +2383,25 @@ export interface operations {
             };
         };
     };
-    api_admin_pair_audiobook_api_admin_audiobooks__audiobook_grimmory_id__pair_post: {
+    api_search_more_api_search_more_get: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                audiobook_grimmory_id: number;
+            query?: {
+                q?: string;
             };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AdminPairAudiobookIn"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
-            204: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["SearchOut"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -2517,7 +2414,141 @@ export interface operations {
             };
         };
     };
-    api_admin_settings_api_admin_settings_get: {
+    api_settings_api_settings_get: {
+        parameters: {
+            query?: {
+                today?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_settings_pace_api_settings_pace_post: {
+        parameters: {
+            query?: {
+                today?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PaceWindowIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaceOut"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_settings_goal_api_settings_goal_post: {
+        parameters: {
+            query?: {
+                today?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoalIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_settings_sync_api_settings_sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SyncIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncResultOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_settings_shelves_api_settings_shelves_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -2532,12 +2563,12 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AdminSettingsOut"];
+                    "application/json": components["schemas"]["ShelfOptionsOut"];
                 };
             };
         };
     };
-    api_admin_settings_save_api_admin_settings_post: {
+    api_settings_shelves_update_api_settings_shelves_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -2546,7 +2577,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LibrarySettingsIn"];
+                "application/json": components["schemas"]["ShelfSyncSettingsIn"];
             };
         };
         responses: {
@@ -2556,7 +2587,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AdminSettingsOut"];
+                    "application/json": components["schemas"]["ShelfSyncSettingsOut"];
                 };
             };
             /** @description Validation Error */
@@ -2570,7 +2601,7 @@ export interface operations {
             };
         };
     };
-    api_admin_settings_save_hardcover_api_admin_settings_hardcover_post: {
+    api_settings_spice_api_settings_spice_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -2579,7 +2610,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["HardcoverSettingsIn"];
+                "application/json": components["schemas"]["SpiceIn"];
             };
         };
         responses: {
@@ -2589,7 +2620,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AdminSettingsOut"];
+                    "application/json": components["schemas"]["SpiceResultOut"];
                 };
             };
             /** @description Validation Error */
@@ -2603,18 +2634,16 @@ export interface operations {
             };
         };
     };
-    api_admin_settings_save_grimmory_admin_api_admin_settings_grimmory_admin_post: {
+    api_home_api_home_get: {
         parameters: {
-            query?: never;
+            query?: {
+                today?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["GrimmoryAdminSettingsIn"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -2622,7 +2651,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AdminSettingsOut"];
+                    "application/json": components["schemas"]["HomeOut"];
                 };
             };
             /** @description Validation Error */
@@ -2632,6 +2661,158 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_shelf_api_shelf__status__get: {
+        parameters: {
+            query?: {
+                today?: string;
+            };
+            header?: never;
+            path: {
+                status: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShelfOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_reorder_wanted_shelf_api_shelf_wanted_reorder_post: {
+        parameters: {
+            query?: {
+                today?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReorderIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShelfOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_stats_api_stats_get: {
+        parameters: {
+            query?: {
+                year?: number | null;
+                today?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_calendar_api_calendar_get: {
+        parameters: {
+            query?: {
+                month?: string;
+                today?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    health_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

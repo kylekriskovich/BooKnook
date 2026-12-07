@@ -47,6 +47,15 @@
 	// reordering, since dragging changes order live but predicted_month only updates once the
 	// drop's persistWantedOrder response reconciles entries (handleFinalize above) - showing stale
 	// predictions mid-drag would be misleading.
+	// The year-end line sits after the last queued book predicted to finish this year, when a
+	// later book spills into next year.
+	const thisYear = new Date().getFullYear();
+	const yearEndIndex = $derived.by(() => {
+		if (status !== 'wanted' || editing) return -1;
+		const last = entries.findLastIndex((e) => e.predicted_finish && Number(e.predicted_finish.slice(0, 4)) <= thisYear);
+		return last >= 0 && last < entries.length - 1 && entries[last + 1].predicted_finish ? last : -1;
+	});
+
 	const monthMarkers = $derived(
 		status === 'wanted' && !editing
 			? entries.map((entry, i) => {
@@ -108,6 +117,9 @@
 								<span class="month-marker-label">{monthMarkers[i]}</span>
 							</div>
 						{/if}
+						{#if i === yearEndIndex}
+							<div class="year-end-marker">End of {thisYear}</div>
+						{/if}
 					</div>
 				{/each}
 			</div>
@@ -119,8 +131,11 @@
 					onconsider={handleConsider}
 					onfinalize={handleFinalize}
 				>
-					{#each entries as entry (entry.id)}
-						<li><SpineBook {entry} /></li>
+					{#each entries as entry, i (entry.id)}
+						<li class:year-end-spine={i === yearEndIndex}>
+							<SpineBook {entry} />
+							{#if i === yearEndIndex}<span class="year-end-spine-label">{thisYear}</span>{/if}
+						</li>
 					{/each}
 				</ul>
 				<div class="shelf-ledge"></div>

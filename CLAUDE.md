@@ -23,6 +23,8 @@ instance, not a two-service deployment.
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
 export TBR_SECRET_KEY=dev-secret GRIMMORY_BASE_URL=https://your-grimmory-instance
+export TBR_ENVIRONMENT=test   # skips the background Grimmory sync loop, so a local instance
+                              # can't overwrite real reading-status data
 uvicorn app.main:app --reload
 
 # Backend tests (pytest, no config file — just run from repo root)
@@ -34,12 +36,12 @@ pytest -k library_check
 # Frontend (separate terminal; proxies /api, /covers, /health to the backend above — see
 # frontend/vite.config.ts)
 cd frontend
-npm install
+npm install --legacy-peer-deps   # openapi-typescript's peer range lags the TS version
 npm run dev          # http://localhost:5173
 npm run check         # svelte-check + TypeScript
 npm run generate-api   # regenerate src/lib/api/schema.d.ts from the backend's live OpenAPI schema
                         # (needs the backend running on :8000) — re-run after touching
-                        # app/schemas.py or the /api/* routes in app/main.py
+                        # app/schemas.py or the /api/* routes in app/routes/
 npm run build          # static SPA output in frontend/build/ (adapter-static)
 
 # Docker (production-shaped; builds the frontend in a Node stage). Secrets (TBR_SECRET_KEY,
@@ -50,38 +52,68 @@ docker compose up -d --build
 ```
 
 There is no lint/format/typecheck command configured for the backend. The frontend has
-`npm run check` (svelte-check + TypeScript) but no separate lint/format step either.
+`npm run check` (svelte-check + TypeScript) but no separate lint/format step either. CI
+(`.github/workflows/ci.yml`) runs exactly `pytest` and `npm run check` on PRs/pushes to `main` and
+`develop`; branch protection requires both.
+
+Other env vars (see `.env.example`): `TBR_TIMEZONE` (one IANA zone for the whole deployment, read
+once at import in `app/dates.py` — restart after changing), `TBR_LOG_LEVEL`, `TBR_DB_PATH`.
 
 ## Architecture
 
 ### Backend (`app/`)
 
-- **`main.py`** — the entire route table (one file, no routers/blueprints): every `/api/*` JSON
-  route, session-cookie signing/verification, the two auth dependencies (`require_user` — 401 via a
-  raised `_LoginRequired` exception + handler; `get_current_user` — returns `None` instead), and
-  `spa_fallback`, which serves the built SvelteKit app for everything that isn't `/api/*`,
+- **`main.py`** — creates the app, includes one `APIRouter` per file in `routes/`, runs
+  migrations in `lifespan()` and serves `spa_fallback`, which serves the built SvelteKit app for everything that isn't `/api/*`,
   `/covers/*`, or `/health`. `spa_fallback` and the `/covers` StaticFiles mount are registered from
   inside `lifespan()`, not as module-level decorators — see that function's comment for why the
   ordering matters (a module-level `/{full_path:path}` route would register *before* `/covers` and
   shadow every cover-image request).
+- **`routes/`** — the `/api/*` JSON routes, one module per area (`account`, `shelves`, `books`,
+  `stats`, `settings`, `search`, `admin`); helpers shared by more than one live in `common.py`.
+- **`deps.py`** — request dependencies: `get_db`, session-cookie signing/verification,
+  `require_user` (401 via a raised `LoginRequired` + handler in `main.py`), `get_current_user`
+  (returns `None` instead) and `require_admin` (403 unless the user is `TBR_ADMIN_USERNAME`).
 - **`schemas.py`** — Pydantic request/response models for the API, mirroring the dataclasses in
   `models.py`. Secrets (`grimmory_refresh_token`, stored passwords/API keys) are never included in
   any response — settings endpoints only ever expose whether a secret is set
   (`password_set`/`hardcover_api_key_set`/`has_grimmory_session`), never the value.
-- **`models.py`** — the entire SQLite schema (`SCHEMA_SQL`) plus every CRUD function. No ORM, no
-  migrations framework: `init_db()` runs `CREATE TABLE IF NOT EXISTS` then a hand-rolled sequence of
-  `ALTER TABLE ... ADD COLUMN` / `DROP COLUMN` calls guarded by `try/except sqlite3.OperationalError`
-  (each guarded by a comment explaining what it's for and when it was added). When adding a column,
-  follow that exact pattern — add it to `SCHEMA_SQL` for fresh databases *and* append an `ALTER TABLE`
-  step for existing ones.
-- **`grimmory_auth.py`** — auth against Grimmory *on behalf of a real person*: user login, the
-  refresh-token dance (`get_valid_access_token`, lock-per-user since Grimmory rotates/revokes on
-  every use), and the separate admin-privileged actions used for the "spice" content-rating scale.
-- **`library_check.py`** — talks to Grimmory as one of two *service* accounts: the read-only sync
-  account (periodic catalog cache refresh + fuzzy ownership matching via `rapidfuzz`) and, via
-  `sync_user_reading_status`, applies a logged-in user's own Grimmory reading status onto their local
+- **`models.py`** — every CRUD function and the dataclasses. No ORM.
+- **`migrations.py`** — the SQLite schema. `migrate()` runs on startup: it reads `PRAGMA
+  user_version`, backs the database up to `backups/` beside it, then runs each pending entry of the
+  append-only `MIGRATIONS` list once. `BASELINE_SCHEMA_SQL` (migration 1) is frozen and holds the
+  column comments. To change the schema, append a new migration function, never edit an old one.
+  `python -m app.migrations backup` takes a manual backup.
+- **`sources/`** — everything that talks to a library server. `base.py` defines the
+  `LibrarySource` protocol and its `Capability` set, `auth.py` the `AuthProvider` protocol, and
+  `get_source()`/`get_auth_provider()` pick the backend (`TBR_LIBRARY_SOURCE`, only `grimmory` so
+  far). Only `/api/login` goes through the interfaces yet; the other callers move in plan step 6
+  (`docs/ARCHITECTURE-PLAN.md`). Under `sources/grimmory/`:
+  - **`client.py`** — `GrimmoryClient`, the only HTTP client for Grimmory: bearer token, one log
+    line per call and one error type, `GrimmoryError` (`status_code`, `is_auth_rejection`). A
+    token Grimmory rejects (401/403) is evicted from the access-token cache by the client itself.
+  - **`api.py`** — one function per Grimmory REST endpoint (books, sessions, shelves, covers,
+    progress write-backs, content restrictions).
+  - **`auth.py`** — signing in: users' login and the refresh-token dance (`get_valid_access_token`,
+    lock-per-user since Grimmory rotates/revokes on every use), plus the service account.
+  - **`source.py`** — `GrimmorySource`/`GrimmoryAuthProvider`, thin adapters over `api.py`/`auth.py`.
+- **`library_check.py`** — catalog sync with the service account (catalog cache refresh +
+  fuzzy ownership matching via `rapidfuzz`) and, via `sync_user_reading_status`, applies a logged-in user's own Grimmory reading status onto their local
   shelves. Also runs the app's only background task, `run_periodic_sync` (started in `main.py`'s
-  lifespan), which loops forever syncing every known user's reading status and then the catalog.
+  lifespan, skipped when `TBR_ENVIRONMENT=test`), which loops forever syncing every known user's
+  reading status and then the catalog. Sync's last pass fetches each entry's sessions into
+  `reading_sessions` and recomputes its started date and progress (`refresh_entry_sessions`); a
+  settled finished entry's sessions are final and never refetched. Pages never call Grimmory for
+  sessions: they read storage via `entry_sessions`, and local edits call `recompute_entry`.
+- **`domain/ledger.py`** — the reading ledger: page-equivalents and time per entry per day, on one
+  high-water progress line across editions. Known positions (ebook/physical end %, 100 at the
+  finish, Grimmory's current audiobook %) set the distance; the sessions between two of them share
+  it by minutes. Listening has no position in Grimmory, and ebook `progressDelta` includes skipping
+  ahead, so neither is trusted; typed-in physical pages are. Pure; stored in `daily_reading` by
+  `library_check.recompute_entry`.
+- **`domain/pace.py`** — pages per day over the reader's chosen window (`users.pace_window`, set in
+  Settings), from the ledger. The one pace behind estimated finish and TBR month markers
+  (`routes/common.py:user_pace`).
 - **`stat_tiles.py` / `reading_calendar.py`** — pure functions over `TBREntryDetail` + raw Grimmory
   session dicts that build the stats/calendar pages' tiles/heatmap/burndown-chart data (the actual
   SVG/chart rendering is client-side now — see `frontend/src/lib/utils/burndown.ts`). No I/O.
@@ -98,39 +130,51 @@ SvelteKit, `adapter-static` in SPA mode (`ssr = false` in the root `+layout.ts`,
 'index.html'` in `vite.config.ts`) — every route is client-rendered, since the production build has
 no Node server behind it, only FastAPI serving static files. Route groups: `(auth)/login` is the
 only ungated page; `(app)/*` requires a session (its `+layout.ts` redirects to `/login` otherwise);
-`admin/*` is intentionally ungated in-app too (see below) but still shares the same chrome. Typed
+`admin/*` additionally requires `is_admin` (its `+layout.ts` redirects everyone else to `/`). Typed
 API access goes through `src/lib/api/client.ts` (`openapi-fetch` + generated `schema.d.ts`) — never
 hand-write a `fetch` call to `/api/*`, regenerate the schema instead if a type is missing. Several
 pages replicate the old app's CSS-only view toggles (`app.css`'s `#view-spine:checked ~ ...`
 sibling-selector pattern) by rendering both variants and letting a hidden radio input's `checked`
 state pick one — see `(app)/+layout.svelte` and `CalendarSection.svelte`.
 
-### Three distinct Grimmory account types — don't conflate them
+### Two kinds of Grimmory account — don't conflate them
 
-1. **The logged-in user's own credentials** (`grimmory_auth.login`) — used for sign-in and reading
-   status/session data scoped to that person. Password is never stored; only the rotating refresh
-   token is persisted (`users.grimmory_refresh_token`).
-2. **A dedicated read-only sync account** (`library_settings` table, configured at
-   `/admin/settings`) — used by `library_check.py` for the periodic full-catalog fetch. Logs in
-   fresh on every call.
-3. **A separate admin-privileged account** (`grimmory_admin_settings` table) — used only by
-   `grimmory_auth.py`'s content-restriction endpoints for the spice scale. Logs in fresh on every call.
+1. **Each reader's own credentials** (`sources/grimmory/auth.py`'s `login`) — used for sign-in and
+   reading status/session data scoped to that person. Password is never stored; only the rotating
+   refresh token is persisted (`users.grimmory_refresh_token`). Access tokens are cached in memory
+   per user (`_access_token_cache`) so not every request burns a refresh.
+2. **One admin-level service account** (`service_account.*` keys in the `settings` table,
+   configured at `/admin/settings`) — BooKnook's own login for the periodic catalog fetch, cover
+   downloads and the spice scale's content restrictions. Logs in fresh on every call.
 
-### `/admin` and `/admin/settings` have no in-app authorization
+Both use `GRIMMORY_BASE_URL`. Deployment-wide configuration lives in the key/value `settings`
+table (`models.get_setting`/`set_settings`), not in per-feature tables.
 
-Every admin route comment says "gated at the reverse proxy" — access control is expected to happen
-at the Nginx Proxy Manager layer (Access List / Basic Auth on that path), not in this codebase.
-This carries through to the frontend too: the `admin/` route group's `+layout.ts` never redirects
-unauthenticated visitors away, unlike `(app)/*`. Don't add in-app auth there unless asked; it's an
-intentional gap, not an oversight.
+### `/admin` is for `TBR_ADMIN_USERNAME` only
+
+`routes/admin.py`'s router depends on `require_admin`, so every `/api/admin/*` call needs a session
+whose username equals `TBR_ADMIN_USERNAME` (401 without a session, 403 otherwise; if the variable is
+unset nobody is admin). Tests sign in as the admin with the `as_admin` fixture in
+`tests/test_api.py`. A reverse-proxy rule on `/admin` is still fine as a second layer.
+
+### Books and editions
+
+A `books` row is BooKnook's book; its Grimmory copies are `editions` rows (`kind` ebook/audiobook,
+`source_id` = Grimmory book id, `manual` when an admin matched or paired it). Each Grimmory book
+belongs to at most one local book (`UNIQUE (source, source_id)`), so create books from Grimmory with
+`library_check.get_or_create_book_for_catalog_entry`, never `create_book` directly — that's what
+stopped the duplicate copies of issue #22. `Book.grimmory_book_id`/`format` come from the book's main
+(ebook) edition; an audiobook pairing is that book's audiobook edition (`models.pair_audiobook`).
+All sessions live in `reading_sessions`, told apart by `source` (ebook/audiobook/physical).
 
 ### Data provenance convention
 
 Several `books`/`tbr_entries` columns are always overwritten from Grimmory on sync and never
-user-editable (`page_count`, `rating`, `grimmory_book_id`, `finished_at` when Grimmory has its own
+user-editable (`page_count`, `rating`, a book's editions, `finished_at` when Grimmory has its own
 `dateFinished`), while others are local-only and can diverge (`started_at` unless
 `started_at_manual` is set). When touching sync logic or the dates form, check the column comment in
-`models.py`'s `SCHEMA_SQL` first — it documents which side owns each field and why.
+`migrations.py`'s `BASELINE_SCHEMA_SQL` (and any later migration touching it) first — it documents
+which side owns each field and why.
 
 ### PWA
 
@@ -158,8 +202,9 @@ format allows; trim a bloated `# Description:` the same way you would any other 
 
 Backend tests use FastAPI's `TestClient` against the real `app` object with a per-test SQLite DB
 (`monkeypatch.setenv("TBR_DB_PATH", str(tmp_path / "test.db"))`) and a fake `TBR_SECRET_KEY`/
-`GRIMMORY_BASE_URL` — see the `client` fixture at the top of `tests/test_api.py`. Grimmory network
-calls are monkeypatched at the function level (e.g. `monkeypatch.setattr(grimmory_auth, "login", ...)`)
-rather than mocked at the `httpx` layer. Reuse that fixture pattern for new route tests instead of
+`GRIMMORY_BASE_URL` — see the `client` fixture at the top of `tests/test_api.py`. Route tests
+monkeypatch Grimmory at the function level (e.g. `monkeypatch.setattr(grimmory_auth, "login", ...)`,
+where `grimmory_auth` is `app.sources.grimmory.auth`); tests of the Grimmory calls themselves use
+the `fake_grimmory` fixture in `tests/conftest.py` (an `httpx.MockTransport`). Reuse that fixture pattern for new route tests instead of
 inventing a new one. There is no automated frontend test suite yet — verify UI changes in a real
 browser (e.g. via the `run` skill) against a locally running backend.

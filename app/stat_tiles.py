@@ -8,6 +8,42 @@ from app.dates import instant_to_local_date, longest_consecutive_run, parse_inst
 from app.models import PhysicalReadingSession
 
 
+def format_days(count: int) -> str:
+    return "1 day" if count == 1 else f"{count} days"
+
+
+def format_day(day: date) -> str:
+    return day.strftime("%b %-d, %Y")
+
+
+def ledger_period_tiles(days: list, start: date, end: date, per_month: bool = True) -> list[dict]:
+    """Days read, best streak and pages for one period, from ledger rows (app/domain/ledger.py
+    LedgerDay). A day counts as read when it gained pages, or falls in the span of a book without
+    sessions. "~" marks pages that include estimates (spread over a span)."""
+    by_day: dict[date, float] = {}
+    read_days: set[date] = set()
+    estimated = False
+    for row in days:
+        if start <= row.day <= end:
+            by_day[row.day] = by_day.get(row.day, 0.0) + row.pages
+            estimated = estimated or (row.estimated and row.pages > 0)
+            if row.read:
+                read_days.add(row.day)
+    tiles = [
+        {"label": "Days read", "value": str(len(read_days))},
+        {"label": "Best streak", "value": format_days(longest_consecutive_run(read_days))},
+    ]
+    total = sum(by_day.values())
+    if total > 0:
+        tiles.append({"label": "Total pages read", "value": f"{'~' if estimated else ''}{round(total):,}"})
+        months = {(day.year, day.month) for day in read_days}
+        if per_month:
+            tiles.append({"label": "Avg pages per month", "value": f"{round(total / len(months)):,}"})
+        best_day, best_pages = max(by_day.items(), key=lambda kv: (kv[1], kv[0]))
+        tiles.append({"label": "Best day", "value": f"{round(best_pages):,} pages", "sub": format_day(best_day)})
+    return tiles
+
+
 def session_date(session: dict, zone: Optional[ZoneInfo] = None) -> Optional[date]:
     return instant_to_local_date(session.get("startTime"), zone)
 
@@ -84,7 +120,7 @@ def latest_progress(sessions: list[dict]) -> Optional[float]:
 
 def unified_latest_progress(candidates: list[Optional[float]]) -> Optional[float]:
     """Highest of several linked editions' own latest tracked progress - "how far into this book
-    am I, across any medium" (DESIGN-multi-edition-refactor.md Decision 5). A high-water mark
+    am I, across any medium". A high-water mark
     rather than "whichever edition was used most recently", so resuming a medium that hasn't
     caught up yet doesn't read as regression. None if none of the candidates have a value."""
     known = [c for c in candidates if c is not None]
@@ -127,7 +163,7 @@ def _days_to_complete_tile(entry, zone: Optional[ZoneInfo] = None) -> Optional[d
     days = _entry_duration_days(entry, zone)
     if days is None:
         return None
-    return {"label": "Days to Complete", "value": f"{days}d"}
+    return {"label": "Days to Complete", "value": format_days(days)}
 
 
 def _pages_per_day_fallback_tile(
@@ -160,7 +196,7 @@ def build_book_tiles(
     """Session-dependent tiles for one book (GET /book/{entry_id}) - only meaningful given a
     single book's own reading-session log, not aggregatable across many books. `today` defaults to
     the deployment's local timezone for callers with no client-local date to pass (see
-    app/main.py:_resolve_client_today). `is_audiobook` picks "Listening" vs "Reading" labels and
+    app/routes/common.py:resolve_client_today). `is_audiobook` picks "Listening" vs "Reading" labels and
     must be passed explicitly - an entry's book is always the ebook, so `sessions` may belong to
     either it or a paired audiobook."""
     today = today or today_local(zone)
@@ -176,7 +212,7 @@ def build_book_tiles(
 
         streak = longest_consecutive_run(reading_dates)
         if streak > 1:
-            tiles.append({"label": "Best Streak", "value": f"{streak} days"})
+            tiles.append({"label": "Best Streak", "value": format_days(streak)})
 
         total_seconds = sum(s.get("durationSeconds") or 0 for s in sessions)
         if total_seconds:
@@ -206,7 +242,7 @@ def build_book_tiles(
                         {
                             "label": "Best Session",
                             "value": f"{best_pages} pages",
-                            "sub": best_date.isoformat() if best_date else None,
+                            "sub": format_day(best_date) if best_date else None,
                         }
                     )
             else:
@@ -216,33 +252,10 @@ def build_book_tiles(
                         {
                             "label": "Best Session",
                             "value": f"{best_pct}%",
-                            "sub": best_date.isoformat() if best_date else None,
+                            "sub": format_day(best_date) if best_date else None,
                         }
                     )
 
-        if entry.status == "reading" and len(reading_dates) >= 2:
-            span_days = (reading_dates[-1] - reading_dates[0]).days + 1
-            if deltas:
-                pace_per_day = sum(deltas) / span_days
-                end_progresses = [
-                    s.get("endProgress") for s in sessions if s.get("endProgress") is not None
-                ]
-                latest_progress = max(end_progresses) if end_progresses else 0.0
-            elif is_audiobook and entry.audiobook_progress_percent is not None:
-                # No session-level pace for audiobooks - fall back to the overall percentage,
-                # averaged over listening days observed so far.
-                pace_per_day = entry.audiobook_progress_percent / span_days
-                latest_progress = entry.audiobook_progress_percent
-            else:
-                pace_per_day = 0.0
-                latest_progress = 0.0
-            remaining = max(0.0, 100.0 - latest_progress)
-            if pace_per_day > 0 and remaining > 0:
-                days_remaining = remaining / pace_per_day
-                estimated = today + timedelta(days=round(days_remaining))
-                tiles.append(
-                    {"label": "Estimated Completion", "value": estimated.strftime("%b %-d, %Y")}
-                )
     elif not is_audiobook:
         # "Pages per day" doesn't fit as a no-listening-data-yet stand-in on a Listening tab.
         fallback = _pages_per_day_fallback_tile(entry, today, zone)
@@ -259,35 +272,6 @@ def build_book_tiles(
     return tiles
 
 
-# Recency window for _average_pages_per_day - long enough to smooth over a slow week, short
-# enough that a pace change (new job, holiday binge-reading) shows up within a season rather than
-# being diluted by a whole reading history.
-RECENT_PACE_WINDOW_DAYS = 90
-
-
-def _average_pages_per_day(entries: list, today: date, zone: Optional[ZoneInfo] = None) -> Optional[float]:
-    """User's own recent reading pace: total pages / total days across finished books that were
-    themselves finished within the last RECENT_PACE_WINDOW_DAYS (see _entry_duration_days for the
-    per-book day count) - keeps the estimate responsive to a changed habit instead of diluted by,
-    e.g., a fast read from a year ago. Audiobooks are excluded, since page_count isn't a
-    meaningful measure of their reading time. None if there's nothing recent to average."""
-    cutoff = today - timedelta(days=RECENT_PACE_WINDOW_DAYS)
-    total_pages = 0
-    total_days = 0
-    for entry in entries:
-        if entry.book.format == "AUDIOBOOK" or not entry.book.page_count:
-            continue
-        finished_date = instant_to_local_date(entry.finished_at, zone)
-        if finished_date is None or finished_date < cutoff:
-            continue
-        days = _entry_duration_days(entry, zone)
-        if days is None:
-            continue
-        total_pages += entry.book.page_count
-        total_days += days
-    return total_pages / total_days if total_days > 0 else None
-
-
 def _reading_head_start_days(
     entries: list,
     pace: float,
@@ -298,7 +282,7 @@ def _reading_head_start_days(
     """Estimated days before the wanted queue can start: sum, across every currently-`reading`
     book, of its own estimated remaining pages (floored at 0) / pace. Remaining pages come from a
     real tracked percent-complete when the caller has one (progress_by_entry_id - see
-    app/main.py's cheap, local-only cached-session lookup, no live Grimmory fetch), which needs no
+    app/routes/stats.py's cheap, local-only cached-session lookup, no live Grimmory fetch), which needs no
     guessing; otherwise falls back to page_count - pace * days elapsed since started_at. A book
     missing page_count (and, on the fallback path, started_at), or an audiobook, contributes 0
     rather than blocking the whole estimate - the queue then simply starts as if that one book
@@ -322,18 +306,16 @@ def _reading_head_start_days(
     return head_start
 
 
-def predicted_wanted_queue_months(
+def predicted_queue(
     entries: list,
     today: date,
+    pace: float,
     progress_by_entry_id: Optional[dict[int, float]] = None,
     zone: Optional[ZoneInfo] = None,
-) -> dict[int, str]:
-    """Predicted "YYYY-MM" each "wanted"-status entry will be reached, walked in the user's manual
-    queue order (sort_order) and projected via cumulative page_count / _average_pages_per_day,
-    starting after a head start for whatever's already `reading` (_reading_head_start_days).
-    Entries missing a page_count fall back to the average of the other queued books' known counts.
-    Empty dict (no predictions) if there's no recent pace data yet to project from."""
-    pace = _average_pages_per_day(entries, today, zone)
+) -> dict[int, tuple[date, date]]:
+    """Predicted (start, finish) of each "wanted" entry, walked in queue order at `pace` pages per
+    day (app/domain/pace.py) after the books already being read. A book missing page_count counts
+    as the average of the other queued books."""
     if not pace:
         return {}
     wanted = sorted((e for e in entries if e.status == "wanted"), key=lambda e: e.sort_order)
@@ -341,13 +323,23 @@ def predicted_wanted_queue_months(
     if not known_page_counts:
         return {}
     avg_page_count = round(sum(known_page_counts) / len(known_page_counts))
-    months: dict[int, str] = {}
+    slots: dict[int, tuple[date, date]] = {}
     cumulative_days = _reading_head_start_days(entries, pace, today, progress_by_entry_id, zone)
     for entry in wanted:
+        start = today + timedelta(days=round(cumulative_days))
         cumulative_days += (entry.book.page_count or avg_page_count) / pace
-        reached = today + timedelta(days=round(cumulative_days))
-        months[entry.id] = f"{reached.year:04d}-{reached.month:02d}"
-    return months
+        slots[entry.id] = (start, today + timedelta(days=round(cumulative_days)))
+    return slots
+
+
+def predicted_wanted_queue_months(entries: list, today: date, pace: float,
+                                  progress_by_entry_id: Optional[dict[int, float]] = None,
+                                  zone: Optional[ZoneInfo] = None) -> dict[int, str]:
+    """Each queued entry's month marker: "YYYY-MM" when the queue has read past it."""
+    return {
+        entry_id: f"{finish.year:04d}-{finish.month:02d}"
+        for entry_id, (_, finish) in predicted_queue(entries, today, pace, progress_by_entry_id, zone).items()
+    }
 
 
 def finish_time_tiles_for_collection(entries: list, zone: Optional[ZoneInfo] = None) -> list[dict]:
@@ -364,67 +356,23 @@ def finish_time_tiles_for_collection(entries: list, zone: Optional[ZoneInfo] = N
     fastest = min(durations, key=lambda t: t[0])
     slowest = max(durations, key=lambda t: t[0])
     return [
-        {"label": "Avg finish time", "value": f"{avg_days}d"},
-        {"label": "Fastest finish", "value": f"{fastest[0]}d", "sub": fastest[1]},
-        {"label": "Slowest finish", "value": f"{slowest[0]}d", "sub": slowest[1]},
+        {"label": "Avg finish time", "value": format_days(avg_days)},
+        {"label": "Fastest finish", "value": format_days(fastest[0]), "sub": fastest[1]},
+        {"label": "Slowest finish", "value": format_days(slowest[0]), "sub": slowest[1]},
     ]
-
-
-def _prorated_pages(
-    entry, window_start: date, window_end: date, zone: Optional[ZoneInfo] = None
-) -> Optional[float]:
-    """Fraction of entry.book.page_count attributable to the days of its started_at->finished_at
-    span that fall within [window_start, window_end] - same overlap-proration as
-    reading_calendar.estimated_pages, so a book finished on the window's first day but started 9
-    days earlier only contributes 1/10 of its pages. None if page_count/started_at/finished_at is
-    missing or there's no valid overlap."""
-    page_count = entry.book.page_count
-    if not page_count or not entry.started_at or not entry.finished_at:
-        return None
-    started = instant_to_local_date(entry.started_at, zone)
-    finished = instant_to_local_date(entry.finished_at, zone)
-    if started is None or finished is None:
-        return None
-    span_days = (finished - started).days + 1
-    if span_days < 1:
-        return None
-    overlap_start = max(started, window_start)
-    overlap_end = min(finished, window_end)
-    if overlap_start > overlap_end:
-        return None
-    overlap_days = (overlap_end - overlap_start).days + 1
-    return page_count * overlap_days / span_days
 
 
 def build_collection_tiles(
     entries: list,
-    window_start: date,
-    window_end: date,
     sessions_by_entry_id: Optional[dict[int, list[dict]]] = None,
     zone: Optional[ZoneInfo] = None,
 ) -> list[dict]:
-    """Aggregate tiles over an arbitrary set of finished entries (e.g. a year for GET /stats, a
-    month for GET /calendar). `window_start`/`window_end` prorate "Total pages read" by how much
-    of each book's reading span falls inside the window (see _prorated_pages), rather than
-    crediting a book's full length to its finish window. "Avg pages read" is a true per-session
-    average instead - every session (all-time, not window-filtered - session dates aren't trusted
-    enough to filter on) across every entry in `sessions_by_entry_id`, keyed by entry.id; omitted
-    (tile skipped) when the caller has no session data to pass. "Avg book length" is the plain
-    unprorated average of book.page_count, a distinct figure from "Avg pages read" describing book
-    length rather than reading pace. Longest/Shortest also use each book's real, unprorated
-    page_count."""
+    """Tiles about a set of finished books (a year for Stats, a month for the calendar): count,
+    lengths, rating, finish times, and "Avg pages read" per session when sessions are given.
+    Pages read over time come from the ledger instead (ledger_period_tiles)."""
     tiles = [{"label": "Books finished", "value": str(len(entries))}]
     if not entries:
         return tiles
-
-    prorated = [
-        (entry, pages)
-        for entry in entries
-        if (pages := _prorated_pages(entry, window_start, window_end, zone)) is not None
-    ]
-    if prorated:
-        total_pages = sum(pages for _, pages in prorated)
-        tiles.append({"label": "Total pages read", "value": f"{round(total_pages):,}"})
 
     if sessions_by_entry_id:
         page_deltas = [
@@ -487,25 +435,12 @@ def reading_session_tiles(
         if (day := session_date(s, zone)) is not None and (pages := session_page_delta(s, pc))
     ]
     if dated_pages:
-        active_months = {(day.year, day.month) for day, _ in dated_pages}
-        total_pages = sum(pages for _, pages in dated_pages)
-        avg_per_month = round(total_pages / len(active_months))
-        tiles.append({"label": "Avg pages per month", "value": f"{avg_per_month:,}"})
-
-        by_day: dict[date, float] = {}
-        for day, pages in dated_pages:
-            by_day[day] = by_day.get(day, 0) + pages
-        best_day, best_day_pages = max(by_day.items(), key=lambda kv: kv[1])
-        tiles.append(
-            {"label": "Best day", "value": f"{round(best_day_pages):,} pages", "sub": best_day.isoformat()}
-        )
-
         largest_day, largest_pages = max(dated_pages, key=lambda dp: dp[1])
         tiles.append(
             {
                 "label": "Largest session",
                 "value": f"{round(largest_pages):,} pages",
-                "sub": largest_day.isoformat(),
+                "sub": format_day(largest_day),
             }
         )
 
@@ -553,6 +488,7 @@ STAT_TILE_GROUPS: dict[str, list[str]] = {
     "overview": [
         "Books finished",
         "Total pages read",
+        "Days read",
         "Total sessions",
         "Total reading time",
         "Total listening time",
@@ -571,6 +507,7 @@ STAT_TILE_GROUPS: dict[str, list[str]] = {
         "Avg finish time",
     ],
     "highlights": [
+        "Best streak",
         "Best day",
         "Largest session",
         "Fastest finish",
@@ -591,57 +528,51 @@ def group_stat_tiles(tiles: list[dict]) -> dict[str, list[dict]]:
     }
 
 
-def burndown_points(sessions: list[dict], zone: Optional[ZoneInfo] = None) -> list[tuple[date, int]]:
-    dated: list[tuple[datetime, date, float]] = []
-    for session in sessions:
-        if not _has_meaningful_progress(session):
-            continue
-        started_at = parse_instant(session.get("startTime"))
-        end_progress = session.get("endProgress")
-        if started_at is None or end_progress is None:
-            continue
-        dated.append((started_at, instant_to_local_date(session.get("startTime"), zone), end_progress))
-    dated.sort(key=lambda t: t[0])
-
-    by_date: dict[date, float] = {}
-    for _, day, end_progress in dated:
-        by_date[day] = end_progress  # later entries for the same day overwrite earlier ones
-
-    points = [
-        (day, round(100.0 - progress))
-        for day, progress in sorted(by_date.items())
-    ]
-    if points:
-        # Synthetic "Day 0" point at 100% remaining, the day before the first logged session, so
-        # the line burns down from the actual start rather than starting mid-progress.
-        first_day = points[0][0]
-        points.insert(0, (first_day - timedelta(days=1), 100))
-    return points
+def progress_and_estimated_page(
+    entry, session_lists: list[list[dict]], fallback_percents: list["float | None"]
+):
+    """Max of each linked edition's latest tracked progress, falling back to its synced percentage
+    when session data is empty (Decision 5). `session_lists`/`fallback_percents` are parallel
+    per-edition lists."""
+    if entry.status != "reading":
+        return None, None
+    candidates = []
+    for sessions, fallback in zip(session_lists, fallback_percents):
+        progress = latest_progress(sessions)
+        candidates.append(progress if progress is not None else fallback)
+    progress_percent = unified_latest_progress(candidates)
+    estimated_page = (
+        round(progress_percent / 100 * entry.book.page_count)
+        if progress_percent is not None and entry.book.page_count
+        else None
+    )
+    return progress_percent, estimated_page
 
 
-def burndown_svg_points(points: list[tuple[date, int]], width: int = 300, height: int = 100) -> str:
-    """Maps burndown_points onto an SVG viewBox of the given size - x is proportional to each
-    point's actual elapsed days since the first point, not its index in the list, so a gap
-    between reading sessions (points only exist for days with a logged session) shows up as a
-    gap on the chart instead of being smoothed away by even spacing."""
-    if not points:
-        return ""
-    if len(points) == 1:
-        _, remaining = points[0]
-        y = height * (1 - remaining / 100)
-        return f"0,{y:.1f} {width},{y:.1f}"
-    start_day = points[0][0]
-    total_days = (points[-1][0] - start_day).days
-    coords = []
-    for day, remaining in points:
-        x = width * (day - start_day).days / total_days
-        y = height * (1 - remaining / 100)
-        coords.append(f"{x:.1f},{y:.1f}")
-    return " ".join(coords)
+def projected_finish(
+    progress_percent: Optional[float], length: Optional[int], pace: Optional[float], today: date
+) -> Optional[date]:
+    """The day the remaining pages run out at the reader's pace."""
+    if progress_percent is None or not length or not pace:
+        return None
+    remaining = max(0.0, 100.0 - progress_percent) / 100 * length
+    if remaining <= 0:
+        return None
+    return today + timedelta(days=round(remaining / pace))
 
 
-def burndown_day_span(points: list[tuple[date, int]]) -> int:
-    """Total elapsed days the burndown chart's x-axis covers, for its "Day 0" / "Day N" labels."""
-    if len(points) < 2:
-        return 0
-    return (points[-1][0] - points[0][0]).days
+def estimated_finish_tile(
+    progress_percent: Optional[float], length: Optional[int], pace: Optional[float], pace_label: str, today: date
+) -> Optional[dict]:
+    """When a book being read should be finished: its remaining pages at the reader's pace
+    (app/domain/pace.py), the same pace the TBR queue uses."""
+    if progress_percent is None or not length or not pace:
+        return None
+    estimated = projected_finish(progress_percent, length, pace, today)
+    if estimated is None:
+        return None
+    return {
+        "label": "Estimated Completion",
+        "value": estimated.strftime("%b %-d, %Y"),
+        "sub": f"{round(pace)} pages/day, {pace_label}",
+    }
