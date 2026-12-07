@@ -64,7 +64,14 @@ def stat_years(db_connection, user, finished: list[tuple], today: date, shown: i
 def ledger_days(db_connection, user) -> list[LedgerDay]:
     """The reader's stored ledger rows, every book."""
     return [
-        LedgerDay(date.fromisoformat(r["day"]), r["pages"], r["seconds"], bool(r["estimated"]))
+        LedgerDay(
+            date.fromisoformat(r["day"]), r["pages"], r["seconds"], bool(r["estimated"]),
+            by_source={
+                source: [r[f"{source}_pages"], r[f"{source}_seconds"]]
+                for source in ("ebook", "audiobook", "physical")
+                if r[f"{source}_pages"] or r[f"{source}_seconds"]
+            },
+        )
         for r in list_daily_reading(db_connection, user.id)
     ]
 

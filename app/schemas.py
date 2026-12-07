@@ -108,6 +108,29 @@ class StatTileGroupsOut(BaseModel):
     highlights: list[StatTileOut]
 
 
+class StatPeriodOut(BaseModel):
+    key: str  # week, month, year, all
+    title: str
+    tiles: list[StatTileOut]
+
+
+class InsightBarOut(BaseModel):
+    key: str
+    label: str
+    value: float  # pages, or seconds for time of day
+    display: str
+
+
+class MonthInsightOut(BaseModel):
+    month: int
+    label: str
+    pages: float
+    pages_per_day: float
+    ebook: float
+    audiobook: float
+    physical: float
+
+
 class StatsOut(BaseModel):
     year: int
     # Years with a goal or a finished book, plus the current year; newest first.
@@ -115,6 +138,11 @@ class StatsOut(BaseModel):
     goal: Optional[GoalOut] = None
     finished_count: int
     tile_groups: StatTileGroupsOut
+    periods: list[StatPeriodOut] = []  # relative to today, whichever year is shown
+    formats: list[InsightBarOut] = []  # pages by edition over the year shown
+    months: list[MonthInsightOut] = []
+    weekdays: list[InsightBarOut] = []
+    times_of_day: list[InsightBarOut] = []
 
 
 class GoalBookOut(BaseModel):

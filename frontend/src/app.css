@@ -778,17 +778,13 @@ main {
   display: block;
 }
 
-/* Stats page: Overview / Averages / Highlights segmented control - same 3-way radio/CSS-sibling
-   pattern as .admin-view-tabs above, but icon-only: each tab is just its icon until selected,
-   at which point it grows a text label inside the accent pill - unlike .view-tab elsewhere, which
-   always shows its full label. Not persisted; resets to "Overview" on load. */
-
+/* Stats page tabs: a $state value in +page.svelte picks the section. */
 .stats-view-tabs {
   margin: 1rem 0;
   background: none;
   border: none;
   padding: 0;
-  gap: 0.5rem;
+  gap: 0.35rem;
   justify-content: flex-start;
 }
 
@@ -798,6 +794,8 @@ main {
   align-items: center;
   gap: 0.4rem;
   padding: 0.5rem 0.6rem;
+  border: none;
+  background: none;
 }
 
 .stats-view-tabs .view-tab svg {
@@ -806,39 +804,107 @@ main {
   flex: none;
 }
 
-.stats-view-tabs .view-tab-label {
-  display: none;
-}
-
-#stats-view-overview:checked ~ .stats-view-tabs label[for="stats-view-overview"] .view-tab-label,
-#stats-view-averages:checked ~ .stats-view-tabs label[for="stats-view-averages"] .view-tab-label,
-#stats-view-highlights:checked ~ .stats-view-tabs label[for="stats-view-highlights"] .view-tab-label {
-  display: inline;
-}
-
-.stats-view-averages-section,
-.stats-view-highlights-section {
-  display: none;
-}
-
-#stats-view-overview:checked ~ .stats-view-tabs label[for="stats-view-overview"],
-#stats-view-averages:checked ~ .stats-view-tabs label[for="stats-view-averages"],
-#stats-view-highlights:checked ~ .stats-view-tabs label[for="stats-view-highlights"] {
+.stats-view-tabs .view-tab.active {
   background: var(--accent-bg);
   color: var(--accent);
 }
 
-#stats-view-averages:checked ~ .stats-view-overview-section,
-#stats-view-highlights:checked ~ .stats-view-overview-section {
-  display: none;
+/* Stats insights: format mix, monthly columns and horizontal bars. */
+.insight-ebook { background: var(--accent); }
+.insight-audiobook { background: #d0a24c; }
+.insight-physical { background: #9b8ae0; }
+
+.insight-stack {
+  display: flex;
+  height: 12px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--panel);
 }
 
-#stats-view-averages:checked ~ .stats-view-averages-section {
-  display: block;
+.insight-legend,
+.insight-bars {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.45rem;
+  font: 13px var(--mono);
 }
 
-#stats-view-highlights:checked ~ .stats-view-highlights-section {
+.insight-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.insight-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.insight-value {
+  margin-left: auto;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.insight-note {
+  margin: 0.75rem 0.2rem 0;
+  font: 12px var(--mono);
+  color: var(--text-dim);
+}
+
+.insight-months {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 4px;
+  height: 120px;
+}
+
+.insight-month {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.insight-column {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.insight-month-label {
+  font: 11px var(--mono);
+  color: var(--text-dim);
+}
+
+.insight-bars li {
+  display: grid;
+  grid-template-columns: 5.5rem 1fr auto;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.insight-bar-track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.insight-bar-track span {
   display: block;
+  height: 100%;
+  background: var(--accent);
 }
 
 .sync-now-btn {

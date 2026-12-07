@@ -2695,3 +2695,33 @@ def test_api_book_detail_projects_the_finish_from_pace(client):
 
     assert (body["length"], body["estimated_page"]) == (400, 200)
     assert body["projected_finish"] == "2026-03-11"  # 200 pages left at 20 a day
+
+
+def test_api_stats_time_periods_formats_and_goal_progress(client):
+    user = _logged_in_client(client)
+    from app.domain.ledger import LedgerDay
+
+    conn = models.get_connection()
+    book = models.create_book(conn, title="Dune")
+    entry = models.add_tbr_entry(conn, user.id, book.id)
+    models.set_tbr_entry_status(conn, entry.id, "finished", "2026-12-08T12:00:00+00:00")
+    models.replace_daily_reading(conn, entry.id, [
+        LedgerDay(date(2026, 12, 7), 40.0, 3600, by_source={"ebook": [30.0, 1800], "audiobook": [10.0, 1800]}),
+        LedgerDay(date(2026, 12, 8), 20.0, 1200, by_source={"physical": [20.0, 1200]}),
+    ])
+    models.upsert_goal(conn, user.id, 2026, 10)
+    conn.close()
+
+    body = client.get("/api/stats", params={"today": "2026-12-09"}).json()
+
+    week = next(p for p in body["periods"] if p["key"] == "week")
+    tiles = {t["label"]: t for t in week["tiles"]}
+    assert tiles["Pages read"]["value"] == "60"
+    assert tiles["Days read"]["value"] == "2 of 3"
+    assert tiles["Books finished"]["value"] == "1"
+    assert tiles["Current streak"]["value"] == "2 days"
+    year = {t["label"]: t for t in next(p for p in body["periods"] if p["key"] == "year")["tiles"]}
+    assert year["Goal"]["value"] == "1 / 10" and year["Goal"]["sub"] == "8 behind"
+    assert {f["key"]: round(f["value"]) for f in body["formats"]} == {"ebook": 30, "audiobook": 10, "physical": 20}
+    assert body["months"][-1]["label"] == "Dec" and round(body["months"][-1]["pages"]) == 60
+    assert [w["label"] for w in body["weekdays"]][0] == "Mon"

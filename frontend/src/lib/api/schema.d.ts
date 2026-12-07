@@ -1007,6 +1007,17 @@ export interface components {
             /** Shelves */
             shelves: components["schemas"]["ShelfOut"][];
         };
+        /** InsightBarOut */
+        InsightBarOut: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Value */
+            value: number;
+            /** Display */
+            display: string;
+        };
         /** LoginIn */
         LoginIn: {
             /** Username */
@@ -1032,6 +1043,23 @@ export interface components {
             is_admin: boolean;
             /** Capabilities */
             capabilities: string[];
+        };
+        /** MonthInsightOut */
+        MonthInsightOut: {
+            /** Month */
+            month: number;
+            /** Label */
+            label: string;
+            /** Pages */
+            pages: number;
+            /** Pages Per Day */
+            pages_per_day: number;
+            /** Ebook */
+            ebook: number;
+            /** Audiobook */
+            audiobook: number;
+            /** Physical */
+            physical: number;
         };
         /** OnboardingIn */
         OnboardingIn: {
@@ -1269,6 +1297,15 @@ export interface components {
             /** Error */
             error?: string | null;
         };
+        /** StatPeriodOut */
+        StatPeriodOut: {
+            /** Key */
+            key: string;
+            /** Title */
+            title: string;
+            /** Tiles */
+            tiles: components["schemas"]["StatTileOut"][];
+        };
         /** StatTileGroupsOut */
         StatTileGroupsOut: {
             /** Overview */
@@ -1297,6 +1334,31 @@ export interface components {
             /** Finished Count */
             finished_count: number;
             tile_groups: components["schemas"]["StatTileGroupsOut"];
+            /**
+             * Periods
+             * @default []
+             */
+            periods: components["schemas"]["StatPeriodOut"][];
+            /**
+             * Formats
+             * @default []
+             */
+            formats: components["schemas"]["InsightBarOut"][];
+            /**
+             * Months
+             * @default []
+             */
+            months: components["schemas"]["MonthInsightOut"][];
+            /**
+             * Weekdays
+             * @default []
+             */
+            weekdays: components["schemas"]["InsightBarOut"][];
+            /**
+             * Times Of Day
+             * @default []
+             */
+            times_of_day: components["schemas"]["InsightBarOut"][];
         };
         /** SyncIn */
         SyncIn: {

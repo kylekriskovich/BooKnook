@@ -244,3 +244,16 @@ def test_migration_8_drops_audiobook_snapshots(tmp_path):
 
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert "audiobook_progress_snapshots" not in tables
+
+
+def test_migration_9_adds_edition_columns_to_daily_reading(tmp_path):
+    conn = _database_at_version_4(tmp_path)
+    for step in (migrations._m005_editions, migrations._m006_reading_ledger, migrations._m007_pace_window,
+                 migrations._m008_drop_audiobook_snapshots):
+        step(conn)
+
+    migrations._m009_daily_reading_by_edition(conn)
+
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(daily_reading)")}
+    assert {"ebook_pages", "ebook_seconds", "audiobook_pages", "audiobook_seconds",
+            "physical_pages", "physical_seconds"} <= columns

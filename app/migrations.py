@@ -552,6 +552,13 @@ def _m008_drop_audiobook_snapshots(db_connection: sqlite3.Connection) -> None:
     db_connection.execute("DROP TABLE audiobook_progress_snapshots")
 
 
+def _m009_daily_reading_by_edition(db_connection: sqlite3.Connection) -> None:
+    # The ledger's pages and seconds split by edition, for the Stats format mix.
+    for source in ("ebook", "audiobook", "physical"):
+        db_connection.execute(f"ALTER TABLE daily_reading ADD COLUMN {source}_pages REAL NOT NULL DEFAULT 0")
+        db_connection.execute(f"ALTER TABLE daily_reading ADD COLUMN {source}_seconds INTEGER NOT NULL DEFAULT 0")
+
+
 # Append-only: MIGRATIONS[n - 1] upgrades a database from version n - 1 to n.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_baseline,
@@ -562,6 +569,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m006_reading_ledger,
     _m007_pace_window,
     _m008_drop_audiobook_snapshots,
+    _m009_daily_reading_by_edition,
 ]
 LATEST_VERSION = len(MIGRATIONS)
 

@@ -618,8 +618,16 @@ def set_tbr_entry_audiobook_progress_percent(
 def replace_daily_reading(db_connection: sqlite3.Connection, entry_id: int, days) -> None:
     db_connection.execute("DELETE FROM daily_reading WHERE entry_id = ?", (entry_id,))
     db_connection.executemany(
-        "INSERT INTO daily_reading (entry_id, day, pages, seconds, estimated) VALUES (?, ?, ?, ?, ?)",
-        [(entry_id, d.day.isoformat(), d.pages, d.seconds, int(d.estimated)) for d in days],
+        """
+        INSERT INTO daily_reading (entry_id, day, pages, seconds, estimated,
+            ebook_pages, ebook_seconds, audiobook_pages, audiobook_seconds, physical_pages, physical_seconds)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (entry_id, d.day.isoformat(), d.pages, d.seconds, int(d.estimated),
+             *(value for source in ("ebook", "audiobook", "physical") for value in d.by_source.get(source, (0.0, 0))))
+            for d in days
+        ],
     )
     db_connection.commit()
 
@@ -627,7 +635,7 @@ def replace_daily_reading(db_connection: sqlite3.Connection, entry_id: int, days
 def list_daily_reading(db_connection: sqlite3.Connection, user_id: int) -> list[sqlite3.Row]:
     return db_connection.execute(
         """
-        SELECT d.entry_id, d.day, d.pages, d.seconds, d.estimated
+        SELECT d.*
         FROM daily_reading d JOIN tbr_entries e ON e.id = d.entry_id
         WHERE e.user_id = ? ORDER BY d.day, d.entry_id
         """,
