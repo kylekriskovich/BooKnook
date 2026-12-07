@@ -19,10 +19,11 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, R
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import cover_color, dates, grimmory_auth, library_check, migrations, reading_calendar, schemas, stat_tiles
-from app.grimmory_auth import GrimmoryLoginError
+from app import cover_color, dates, library_check, migrations, reading_calendar, schemas, sources, stat_tiles
+from app.sources.grimmory import api as grimmory_api, auth as grimmory_auth
+from app.sources.grimmory.auth import GrimmoryLoginError
+from app.sources.grimmory.client import GrimmoryError
 from app.hardcover import HardcoverSearchError, search_hardcover
-from app.library_check import LibraryCheckUnavailable
 from app.metadata import SearchResult, search_books
 from app.models import (
     User,
@@ -105,7 +106,7 @@ SECRET_KEY_ENV = "TBR_SECRET_KEY"
 ADMIN_USERNAME_ENV = "TBR_ADMIN_USERNAME"
 ENVIRONMENT_ENV = "TBR_ENVIRONMENT"
 
-# 30 days — matches Grimmory's own refresh-token lifetime (see app/grimmory_auth.py).
+# 30 days — matches Grimmory's own refresh-token lifetime (see app/sources/grimmory/auth.py).
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30
 
 
@@ -359,7 +360,7 @@ def _fetch_sessions_by_entry_id(db_connection, user: User, entries: list) -> dic
                     db_connection, entry.id, entry.status, "EBOOK", base_url, access_token,
                     entry.book.grimmory_book_id,
                 )
-            except LibraryCheckUnavailable:
+            except GrimmoryError:
                 pass  # logged by GrimmoryClient
         if entry.owns_physical:
             sessions = sessions + [
@@ -392,7 +393,7 @@ def _fetch_stats_page_sessions(db_connection, user: User, entries: list) -> dict
                         db_connection, entry.id, entry.status, "EBOOK", base_url, access_token,
                         entry.book.grimmory_book_id,
                     )
-                except LibraryCheckUnavailable:
+                except GrimmoryError:
                     pass  # logged by GrimmoryClient
             audiobook_grimmory_id = None
             if entry.book.grimmory_book_id is not None:
@@ -407,7 +408,7 @@ def _fetch_stats_page_sessions(db_connection, user: User, entries: list) -> dict
                         db_connection, entry.id, entry.status, "AUDIOBOOK", base_url, access_token,
                         audiobook_grimmory_id,
                     )
-                except LibraryCheckUnavailable:
+                except GrimmoryError:
                     pass  # logged by GrimmoryClient
         physical_sessions = (
             [
@@ -479,9 +480,9 @@ def _open_library_results(query: str) -> "tuple[list[SearchResult], bool]":
 
 
 def _spice_labels() -> list[str]:
-    """One label per chili level (0-5), derived from grimmory_auth.RESTRICTION_TIERS so the UI
+    """One label per chili level (0-5), derived from grimmory_api.RESTRICTION_TIERS so the UI
     text can never drift out of sync with the actual thresholds sync_restriction_level applies."""
-    tiers = grimmory_auth.RESTRICTION_TIERS
+    tiers = grimmory_api.RESTRICTION_TIERS
     labels = [f"All ages / {tiers[0]}+"]
     labels += [f"{tier}+" for tier in tiers[1:-1]]
     labels.append(f"{tiers[-1]}+ (everything)")
@@ -688,21 +689,18 @@ def _to_calendar_out(calendar_context: dict, calendar_view: str) -> schemas.Cale
 def api_login(payload: schemas.LoginIn, db_connection: sqlite3.Connection = Depends(get_db)):
     # response_model is for OpenAPI's benefit - the raw JSONResponse below (needed to also set
     # the session cookie) bypasses FastAPI's automatic response_model serialization.
+    auth_provider = sources.get_auth_provider()
     try:
-        access_token, refresh_token, expires_in = grimmory_auth.login(payload.username, payload.password)
+        user = auth_provider.login(db_connection, payload.username, payload.password)
     except GrimmoryLoginError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
-    user = get_or_create_user(db_connection, payload.username)
-    # Locked so a concurrent get_valid_access_token/refresh() can't clobber this fresh login.
-    with grimmory_auth.refresh_lock(user.id):
-        set_grimmory_refresh_token(db_connection, user.id, refresh_token)
-        grimmory_auth.cache_access_token(user.id, access_token, expires_in)
     base_url = os.environ.get(grimmory_auth.GRIMMORY_BASE_URL_ENV)
-    if base_url:
+    access_token = auth_provider.access_credential(db_connection, user)
+    if base_url and access_token:
         try:
             library_check.sync_user_reading_status(db_connection, user.id, base_url, access_token)
-        except LibraryCheckUnavailable as exc:
+        except GrimmoryError as exc:
             logger.exception("Grimmory reading-status sync failed")
 
     response = JSONResponse(_to_me_out(user).model_dump(mode="json"))
@@ -846,7 +844,7 @@ def api_book_detail(
                     db_connection, entry.id, entry.status, "EBOOK", base_url, access_token,
                     entry.book.grimmory_book_id,
                 )
-            except LibraryCheckUnavailable:
+            except GrimmoryError:
                 pass  # logged by GrimmoryClient
         if audiobook_grimmory_id is not None:
             try:
@@ -854,7 +852,7 @@ def api_book_detail(
                     db_connection, entry.id, entry.status, "AUDIOBOOK", base_url, access_token,
                     audiobook_grimmory_id,
                 )
-            except LibraryCheckUnavailable:
+            except GrimmoryError:
                 pass  # logged by GrimmoryClient
 
     # Manually-logged physical sessions (Decisions 7-9), converted to the same Grimmory-shaped
@@ -1089,7 +1087,7 @@ def api_settings_sync(
     if access_token is not None:
         try:
             library_check.sync_user_reading_status(db_connection, user.id, base_url, access_token)
-        except LibraryCheckUnavailable as exc:
+        except GrimmoryError as exc:
             error = str(exc)
 
     return schemas.SyncResultOut(error=error)
@@ -1109,9 +1107,9 @@ def api_settings_shelves(
         return schemas.ShelfOptionsOut(shelves=[], error="reconnect_needed")
 
     try:
-        own_id = grimmory_auth.get_own_grimmory_user_id(base_url, access_token)
-        shelves = library_check.list_own_shelves(base_url, access_token, own_id)
-    except LibraryCheckUnavailable as exc:
+        own_id = grimmory_api.get_own_grimmory_user_id(base_url, access_token)
+        shelves = grimmory_api.list_own_shelves(base_url, access_token, own_id)
+    except GrimmoryError as exc:
         return schemas.ShelfOptionsOut(shelves=[], error=str(exc))
 
     return schemas.ShelfOptionsOut(
@@ -1149,12 +1147,12 @@ def api_settings_spice(
     user: User = Depends(require_user),
     db_connection: sqlite3.Connection = Depends(get_db),
 ):
-    level = max(0, min(len(grimmory_auth.RESTRICTION_TIERS) - 1, payload.level))
+    level = max(0, min(len(grimmory_api.RESTRICTION_TIERS) - 1, payload.level))
 
     error = None
     try:
         admin_session = grimmory_auth.get_admin_session(db_connection)
-    except LibraryCheckUnavailable as exc:
+    except GrimmoryError as exc:
         admin_session = None
         error = str(exc)
 
@@ -1163,13 +1161,13 @@ def api_settings_spice(
     elif error is None:
         admin_base_url, admin_token = admin_session
         try:
-            grimmory_id = grimmory_auth.find_grimmory_user_id(admin_base_url, admin_token, user.name)
+            grimmory_id = grimmory_api.find_grimmory_user_id(admin_base_url, admin_token, user.name)
             if grimmory_id is None:
                 error = "Couldn't find your Grimmory account from the admin session"
             else:
-                grimmory_auth.sync_restriction_level(admin_base_url, admin_token, grimmory_id, level)
+                grimmory_api.sync_restriction_level(admin_base_url, admin_token, grimmory_id, level)
                 set_spice_level(db_connection, user.id, level)
-        except LibraryCheckUnavailable as exc:
+        except GrimmoryError as exc:
             error = str(exc)
 
     current = get_user(db_connection, user.id)
@@ -1300,13 +1298,13 @@ def api_remove_from_tbr(
             access_token = grimmory_auth.get_valid_access_token(db_connection, user)
             if access_token is not None:
                 try:
-                    library_check.assign_book_shelves(
+                    grimmory_api.assign_book_shelves(
                         base_url,
                         access_token,
                         {book.grimmory_book_id},
                         shelves_to_unassign={user.want_to_read_shelf_id},
                     )
-                except LibraryCheckUnavailable:
+                except GrimmoryError:
                     pass  # logged by GrimmoryClient
         remove_tbr_entry(db_connection, entry_id)
     return Response(status_code=204)
@@ -1342,10 +1340,10 @@ def api_set_tbr_dates(
                 access_token = grimmory_auth.get_valid_access_token(db_connection, user)
                 if access_token is not None:
                     try:
-                        grimmory_auth.update_book_finished_date(
+                        grimmory_api.update_book_finished_date(
                             base_url, access_token, book.grimmory_book_id, finished_date
                         )
-                    except LibraryCheckUnavailable:
+                    except GrimmoryError:
                         pass  # logged by GrimmoryClient
     elif entry.status == "finished":
         set_tbr_entry_finished_at(db_connection, entry_id, None)
@@ -1689,7 +1687,7 @@ def api_admin(db_connection: sqlite3.Connection = Depends(get_db)):
 
 @app.post("/api/admin/library-sync", status_code=204)
 async def api_admin_library_sync():
-    with contextlib.suppress(LibraryCheckUnavailable):
+    with contextlib.suppress(GrimmoryError):
         await asyncio.to_thread(library_check.sync_catalog_now)
     return Response(status_code=204)
 

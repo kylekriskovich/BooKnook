@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from app.sources.grimmory.client import GrimmoryClient, GrimmoryError
+from app.sources.grimmory.client import GrimmoryError
 
 BASE = "https://grimmory.example.com/"
 

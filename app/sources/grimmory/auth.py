@@ -1,6 +1,5 @@
-# Auth against Grimmory on behalf of a real person: sign-in, the per-user refresh-token session
-# helper (get_valid_access_token), and admin-privileged content-restriction actions. Distinct from
-# app/library_check.py's dedicated read-only sync account.
+# Signing in to Grimmory: users' own login and refresh-token sessions (get_valid_access_token),
+# the read-only sync account and the admin account. The REST calls themselves live in api.py.
 
 from __future__ import annotations
 
@@ -9,7 +8,6 @@ import os
 import threading
 import time
 from collections import defaultdict
-from datetime import date
 from typing import Optional
 
 from app.sources.grimmory import client as grimmory_client
@@ -19,18 +17,10 @@ from app.models import User, get_grimmory_admin_settings, get_user, set_grimmory
 logger = logging.getLogger(__name__)
 
 REFRESH_PATH = "/api/v1/auth/refresh"
-BOOK_PROGRESS_PATH = "/api/v1/books/progress"
-USERS_PATH = "/api/v1/users"
-USERS_ME_PATH = "/api/v1/users/me"
-CONTENT_RESTRICTIONS_PATH = "/api/v1/users/{user_id}/content-restrictions"
 
 # Grimmory's ApiError.INVALID_CREDENTIALS maps to 400, but Spring Security's filter chain usually
 # rejects bad credentials first and returns 401 instead - treat both as "bad credentials".
 INVALID_CREDENTIALS_STATUSES = {400, 401}
-
-# Index = chili count (0-5); RESTRICTION_TIERS[level + 1] is the ageRating threshold to exclude.
-# Level 5 removes the restriction entirely.
-RESTRICTION_TIERS = [6, 10, 13, 16, 18, 21]
 
 # Per-user lock guarding get_valid_access_token - Grimmory's refresh tokens rotate on use, so
 # concurrent refreshes for the same user would otherwise race.
@@ -195,70 +185,22 @@ def get_valid_access_token(db_connection, user: User) -> Optional[str]:
         cache_access_token(user.id, access_token, expires_in)
         return access_token
 
-# Function Name: update_book_finished_date
-# Description: Best-effort write-back of a book's finished date to Grimmory.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - access_token (str): Calling user's own Grimmory access token.
-# - grimmory_book_id (int): Grimmory's numeric id for the book.
-# - finished_at (date): The finished date to set.
-# Returns: None
-def update_book_finished_date(
-    base_url: str, access_token: str, grimmory_book_id: int, finished_at: date
-) -> None:
-    # Callers must swallow GrimmoryError and keep the local edit regardless.
-    GrimmoryClient(base_url, access_token).post(
-        BOOK_PROGRESS_PATH,
-        action=f"book-progress update for book {grimmory_book_id}",
-        json={"bookId": grimmory_book_id, "dateFinished": f"{finished_at.isoformat()}T00:00:00Z"},
-    )
+# --- service accounts: read-only sync account and admin account (spice scale) ---
 
-# Function Name: update_book_progress_percent
-# Description: Best-effort write-back that sets a book's read progress to a percentage. Grimmory
-#   derives readStatus from this itself (ReadingProgressService.calculateReadStatus) and
-#   auto-sets dateFinished the moment it crosses into READ - there's no separate "mark as read"
-#   field to set. Used to push a paired edition to 100%/READ when its sibling finishes (they're
-#   the same underlying book, split into two Grimmory records only because Grimmory's own
-#   audiobook/ebook pairing is broken - see app.models.audiobook_pairings).
+# Function Name: login_service_account
+# Description: Logs into Grimmory as the read-only sync account and returns an access token.
 # Parameters:
 # - base_url (str): Grimmory base URL.
-# - access_token (str): Calling user's own Grimmory access token.
-# - grimmory_book_id (int): Grimmory's numeric id for the book.
-# - book_file_id (int): Grimmory's id for that book's primary file (book.primaryFile.id).
-# - percent (float): Progress percentage to set (0-100).
-# Returns: None
-def update_book_progress_percent(
-    base_url: str, access_token: str, grimmory_book_id: int, book_file_id: int, percent: float
-) -> None:
-    # Callers must swallow GrimmoryError and keep the local edit regardless.
-    GrimmoryClient(base_url, access_token).post(
-        BOOK_PROGRESS_PATH,
-        action=f"book-progress-percent update for book {grimmory_book_id}",
-        json={
-            "bookId": grimmory_book_id,
-            "fileProgress": {"bookFileId": book_file_id, "progressPercent": percent},
-        },
-    )
-
-# Function Name: get_own_grimmory_user_id
-# Description: Returns the calling user's own Grimmory numeric user id.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - access_token (str): Calling user's own Grimmory access token.
-# Returns: Grimmory user id (int)
-def get_own_grimmory_user_id(base_url: str, access_token: str) -> int:
-    # Needed because GET /api/v1/shelves returns own + public shelves mixed, with no owner filter.
+# - username (str): Service account username.
+# - password (str): Service account password.
+# Returns: Access token (str), or None if the login fails.
+def login_service_account(base_url: str, username: str, password: str) -> Optional[str]:
     try:
-        body = GrimmoryClient(base_url, access_token).get_json(USERS_ME_PATH, action="/users/me request")
-    except ValueError as exc:
-        # A non-JSON body, e.g. an HTML error page from a proxy in front of Grimmory.
-        raise GrimmoryError(f"Grimmory API returned an invalid response: {exc}") from exc
-    user_id = body.get("id") if isinstance(body, dict) else None
-    if user_id is None:
-        raise GrimmoryError("Grimmory API response for /users/me is missing 'id'")
-    return user_id
-
-# --- admin-privileged actions (content restrictions / the spice scale) ---
+        return GrimmoryClient(base_url).post(
+            LOGIN_PATH, action="service-account login", json={"username": username, "password": password}
+        ).json()["accessToken"]
+    except GrimmoryError:
+        return None
 
 # Function Name: is_configured
 # Description: Checks if the Grimmory admin settings are configured.
@@ -295,80 +237,5 @@ def _admin_login(base_url: str, username: str, password: str) -> str:
     return GrimmoryClient(base_url).post(
         LOGIN_PATH, action="admin login", json={"username": username, "password": password}
     ).json()["accessToken"]
-
-# Function Name: find_grimmory_user_id
-# Description: Sends the request to Grimmory to retrieve a user's ID based on their username.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - admin_token (str): Admin Account Auth token.
-# - username (str): Username of the user.
-# Returns: User ID (int) or None if not found.
-def find_grimmory_user_id(base_url: str, admin_token: str, username: str) -> Optional[int]:
-    for user in GrimmoryClient(base_url, admin_token).get_json(USERS_PATH, action="users list request"):
-        if user.get("username") == username:
-            return user.get("id")
-    return None
-
-# Function Name: get_content_restrictions
-# Description: Sends the request to Grimmory to retrieve a user's content restrictions.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - admin_token (str): Admin Account Auth token.
-# - user_id (int): Current user's id.
-# Returns: List of content restrictions (list[dict])
-def get_content_restrictions(base_url: str, admin_token: str, user_id: int) -> list[dict]:
-    return GrimmoryClient(base_url, admin_token).get_json(
-        CONTENT_RESTRICTIONS_PATH.format(user_id=user_id), action=f"content-restrictions GET for user {user_id}"
-    )
-
-# Function Name: put_content_restrictions
-# Description: Sends the request to Grimmory to update a user's content restrictions.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - admin_token (str): Admin Account Auth token.
-# - user_id (int): Current user's id.
-# - restrictions (list[dict]): List of content restrictions to apply.
-# Returns: None
-def put_content_restrictions(
-    base_url: str, admin_token: str, user_id: int, restrictions: list[dict]
-) -> None:
-    GrimmoryClient(base_url, admin_token).put(
-        CONTENT_RESTRICTIONS_PATH.format(user_id=user_id),
-        action=f"content-restrictions PUT for user {user_id}",
-        json=restrictions,
-    )
-
-# Function Name: sync_restriction_level
-# Description: Updates a user's content restrictions based on their preferred "spice" level.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - admin_token (str): Admin Account Auth token.
-# - user_id (int): Current user's id.
-# - restriction_level (int): Current Restriction level.
-# Returns: None
-def sync_restriction_level(
-    base_url: str, admin_token: str, user_id: int, restriction_level: int
-) -> None:
-    # GET-merge-PUT: Grimmory's PUT replaces a user's entire restriction list wholesale.
-    user_restrictions = get_content_restrictions(base_url, admin_token, user_id)
-    kept = [
-        rec
-        for rec in user_restrictions
-        if not (rec.get("restrictionType") == "AGE_RATING" and rec.get("mode") == "EXCLUDE")
-    ]
-
-    if restriction_level < len(RESTRICTION_TIERS) - 1:
-        threshold = RESTRICTION_TIERS[restriction_level + 1]
-        kept.append(
-            {
-                "userId": user_id,
-                "restrictionType": "AGE_RATING",
-                "mode": "EXCLUDE",
-                "value": str(threshold),
-            }
-        )
-
-    put_content_restrictions(base_url, admin_token, user_id, kept)
-
 
 grimmory_client.on_token_rejected = evict_access_token

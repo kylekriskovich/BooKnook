@@ -261,7 +261,7 @@ def set_grimmory_refresh_token(
     db_connection: sqlite3.Connection, user_id: int, refresh_token: Optional[str]
 ) -> None:
     """Set to a new value on every successful login/refresh (Grimmory rotates refresh tokens on
-    each use — see app/grimmory_auth.py), or cleared to None once a refresh attempt is rejected,
+    each use — see app/sources/grimmory/auth.py), or cleared to None once a refresh attempt is rejected,
     so its presence means "believed valid," not "guaranteed valid until proven otherwise"."""
     db_connection.execute(
         "UPDATE users SET grimmory_refresh_token = ? WHERE id = ?", (refresh_token, user_id)

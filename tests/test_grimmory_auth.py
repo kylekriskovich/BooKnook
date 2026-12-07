@@ -6,7 +6,8 @@ import httpx
 import pytest
 
 from app import migrations
-from app import grimmory_auth, library_check
+from app import library_check
+from app.sources.grimmory import api as grimmory_api, auth as grimmory_auth
 from app.sources.grimmory.client import GrimmoryError
 from app.models import (
     User,
@@ -190,14 +191,14 @@ def test_cache_access_token_skips_caching_when_expires_in_within_safety_margin(b
 
 
 def test_is_auth_rejection_true_for_401_and_403():
-    assert library_check.LibraryCheckUnavailable("x", status_code=401).is_auth_rejection
-    assert library_check.LibraryCheckUnavailable("x", status_code=403).is_auth_rejection
+    assert GrimmoryError("x", status_code=401).is_auth_rejection
+    assert GrimmoryError("x", status_code=403).is_auth_rejection
 
 
 def test_is_auth_rejection_false_for_other_statuses_and_none():
-    assert not library_check.LibraryCheckUnavailable("x", status_code=500).is_auth_rejection
-    assert not library_check.LibraryCheckUnavailable("x", status_code=409).is_auth_rejection
-    assert not library_check.LibraryCheckUnavailable("x").is_auth_rejection
+    assert not GrimmoryError("x", status_code=500).is_auth_rejection
+    assert not GrimmoryError("x", status_code=409).is_auth_rejection
+    assert not GrimmoryError("x").is_auth_rejection
 
 
 def test_from_http_error_carries_status_code_from_http_status_error():
@@ -205,7 +206,7 @@ def test_from_http_error_carries_status_code_from_http_status_error():
     response = httpx.Response(401, request=request)
     exc = httpx.HTTPStatusError("boom", request=request, response=response)
 
-    unavailable = library_check.LibraryCheckUnavailable.from_http_error(exc, "message")
+    unavailable = GrimmoryError.from_http_error(exc, "message")
 
     assert unavailable.status_code == 401
     assert unavailable.is_auth_rejection
@@ -215,7 +216,7 @@ def test_from_http_error_has_no_status_code_for_connection_errors():
     request = httpx.Request("GET", "https://example.test/x")
     exc = httpx.ConnectError("refused", request=request)
 
-    unavailable = library_check.LibraryCheckUnavailable.from_http_error(exc, "message")
+    unavailable = GrimmoryError.from_http_error(exc, "message")
 
     assert unavailable.status_code is None
     assert not unavailable.is_auth_rejection
@@ -446,7 +447,7 @@ def test_update_book_finished_date_posts_expected_body(fake_grimmory):
 
     fake_grimmory.route("POST", "/api/v1/books/progress", json={})
 
-    grimmory_auth.update_book_finished_date(BASE, "access-token", 160, dt.date(2026, 1, 11))
+    grimmory_api.update_book_finished_date(BASE, "access-token", 160, dt.date(2026, 1, 11))
 
     [request] = fake_grimmory.requests
     assert _body(request) == {"bookId": 160, "dateFinished": "2026-01-11T00:00:00Z"}
@@ -459,7 +460,7 @@ def test_update_book_finished_date_raises_on_http_failure(fake_grimmory):
     fake_grimmory.route("POST", "/api/v1/books/progress", status=500, json={})
 
     with pytest.raises(GrimmoryError):
-        grimmory_auth.update_book_finished_date(BASE, "access-token", 160, dt.date(2026, 1, 11))
+        grimmory_api.update_book_finished_date(BASE, "access-token", 160, dt.date(2026, 1, 11))
 
 
 # --- update_book_progress_percent ---
@@ -468,7 +469,7 @@ def test_update_book_finished_date_raises_on_http_failure(fake_grimmory):
 def test_update_book_progress_percent_posts_expected_body(fake_grimmory):
     fake_grimmory.route("POST", "/api/v1/books/progress", json={})
 
-    grimmory_auth.update_book_progress_percent(BASE, "access-token", 160, 99, 100.0)
+    grimmory_api.update_book_progress_percent(BASE, "access-token", 160, 99, 100.0)
 
     [request] = fake_grimmory.requests
     # No dateFinished sent - Grimmory derives readStatus/dateFinished itself once the percentage
@@ -481,7 +482,7 @@ def test_update_book_progress_percent_raises_on_http_failure(fake_grimmory):
     fake_grimmory.route("POST", "/api/v1/books/progress", status=500, json={})
 
     with pytest.raises(GrimmoryError):
-        grimmory_auth.update_book_progress_percent(BASE, "access-token", 160, 99, 100.0)
+        grimmory_api.update_book_progress_percent(BASE, "access-token", 160, 99, 100.0)
 
 
 # --- get_own_grimmory_user_id ---
@@ -490,7 +491,7 @@ def test_update_book_progress_percent_raises_on_http_failure(fake_grimmory):
 def test_get_own_grimmory_user_id_returns_id(fake_grimmory):
     fake_grimmory.route("GET", "/api/v1/users/me", json={"id": 42, "username": "kyle"})
 
-    assert grimmory_auth.get_own_grimmory_user_id(BASE, "token") == 42
+    assert grimmory_api.get_own_grimmory_user_id(BASE, "token") == 42
     assert fake_grimmory.requests[0].headers["Authorization"] == "Bearer token"
 
 
@@ -498,7 +499,7 @@ def test_get_own_grimmory_user_id_raises_on_http_failure(fake_grimmory):
     fake_grimmory.route("GET", "/api/v1/users/me", status=500, json={})
 
     with pytest.raises(GrimmoryError):
-        grimmory_auth.get_own_grimmory_user_id(BASE, "token")
+        grimmory_api.get_own_grimmory_user_id(BASE, "token")
 
 
 def test_get_own_grimmory_user_id_raises_when_id_missing(fake_grimmory):
@@ -506,14 +507,14 @@ def test_get_own_grimmory_user_id_raises_when_id_missing(fake_grimmory):
     fake_grimmory.route("GET", "/api/v1/users/me", json={"username": "kyle"})
 
     with pytest.raises(GrimmoryError):
-        grimmory_auth.get_own_grimmory_user_id(BASE, "token")
+        grimmory_api.get_own_grimmory_user_id(BASE, "token")
 
 
 def test_get_own_grimmory_user_id_raises_on_invalid_json(fake_grimmory):
     fake_grimmory.route("GET", "/api/v1/users/me", content=b"<html>not json</html>")
 
     with pytest.raises(GrimmoryError):
-        grimmory_auth.get_own_grimmory_user_id(BASE, "token")
+        grimmory_api.get_own_grimmory_user_id(BASE, "token")
 
 
 # --- admin-privileged actions (content restrictions / the spice scale) ---
@@ -537,13 +538,13 @@ def _restrictions_routes(fake_grimmory, current):
 def test_find_grimmory_user_id_matches_by_username(fake_grimmory):
     fake_grimmory.route("GET", "/api/v1/users", json=[{"id": 1, "username": "alice"}, {"id": 2, "username": "bob"}])
 
-    assert grimmory_auth.find_grimmory_user_id(BASE, "admin-token", "bob") == 2
+    assert grimmory_api.find_grimmory_user_id(BASE, "admin-token", "bob") == 2
 
 
 def test_find_grimmory_user_id_returns_none_when_not_found(fake_grimmory):
     fake_grimmory.route("GET", "/api/v1/users", json=[{"id": 1, "username": "alice"}])
 
-    assert grimmory_auth.find_grimmory_user_id(BASE, "admin-token", "carol") is None
+    assert grimmory_api.find_grimmory_user_id(BASE, "admin-token", "carol") is None
 
 
 @pytest.mark.parametrize(
@@ -554,7 +555,7 @@ def test_sync_restriction_level_sets_threshold_for_levels_0_to_4(fake_grimmory, 
     current = [{"id": 1, "restrictionType": "TAG", "mode": "EXCLUDE", "value": "spoilers"}]
     put_bodies = _restrictions_routes(fake_grimmory, current)
 
-    grimmory_auth.sync_restriction_level(BASE, "admin-token", 7, spice_level)
+    grimmory_api.sync_restriction_level(BASE, "admin-token", 7, spice_level)
 
     body = put_bodies[0]
     age_rows = [r for r in body if r["restrictionType"] == "AGE_RATING"]
@@ -572,7 +573,7 @@ def test_sync_restriction_level_level_5_removes_age_restriction(fake_grimmory):
     ]
     put_bodies = _restrictions_routes(fake_grimmory, current)
 
-    grimmory_auth.sync_restriction_level(BASE, "admin-token", 7, 5)
+    grimmory_api.sync_restriction_level(BASE, "admin-token", 7, 5)
 
     body = put_bodies[0]
     assert not any(r["restrictionType"] == "AGE_RATING" for r in body)
@@ -583,7 +584,7 @@ def test_sync_restriction_level_replaces_existing_age_rating_row(fake_grimmory):
     current = [{"id": 1, "restrictionType": "AGE_RATING", "mode": "EXCLUDE", "value": "13"}]
     put_bodies = _restrictions_routes(fake_grimmory, current)
 
-    grimmory_auth.sync_restriction_level(BASE, "admin-token", 7, 3)
+    grimmory_api.sync_restriction_level(BASE, "admin-token", 7, 3)
 
     age_rows = [r for r in put_bodies[0] if r["restrictionType"] == "AGE_RATING"]
     assert len(age_rows) == 1
@@ -596,7 +597,7 @@ def test_sync_restriction_level_ignores_allow_only_age_rating_row(fake_grimmory)
     current = [{"id": 1, "restrictionType": "AGE_RATING", "mode": "ALLOW_ONLY", "value": "18"}]
     put_bodies = _restrictions_routes(fake_grimmory, current)
 
-    grimmory_auth.sync_restriction_level(BASE, "admin-token", 7, 2)
+    grimmory_api.sync_restriction_level(BASE, "admin-token", 7, 2)
 
     body = put_bodies[0]
     allow_only_rows = [r for r in body if r["mode"] == "ALLOW_ONLY"]

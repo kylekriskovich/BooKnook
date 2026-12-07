@@ -11,7 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import migrations
-from app import grimmory_auth, hardcover, library_check, main, models
+from app.sources.grimmory.client import GrimmoryError
+from app import hardcover, library_check, main, models
+from app.sources.grimmory import api as grimmory_api, auth as grimmory_auth
 from app.main import COOKIE_NAME, app, sign_session_cookie
 from app.metadata import SearchResult
 
@@ -498,7 +500,7 @@ def test_api_remove_from_tbr_unassigns_grimmory_shelf(client, monkeypatch):
     monkeypatch.setattr(grimmory_auth, "get_valid_access_token", lambda conn, u: "access-token")
     calls = []
     monkeypatch.setattr(
-        library_check,
+        grimmory_api,
         "assign_book_shelves",
         lambda base_url, token, book_ids, shelves_to_assign=frozenset(), shelves_to_unassign=frozenset(): calls.append(
             (book_ids, shelves_to_unassign)
@@ -1713,10 +1715,10 @@ def test_api_settings_spice_sets_level_and_calls_sync(client, monkeypatch):
     user = _logged_in_client(client)
     _configure_grimmory_admin()
     monkeypatch.setattr(grimmory_auth, "_admin_login", lambda base_url, u, p: "admin-token")
-    monkeypatch.setattr(grimmory_auth, "find_grimmory_user_id", lambda base_url, token, username: 42)
+    monkeypatch.setattr(grimmory_api, "find_grimmory_user_id", lambda base_url, token, username: 42)
     sync_calls = []
     monkeypatch.setattr(
-        grimmory_auth,
+        grimmory_api,
         "sync_restriction_level",
         lambda base_url, token, user_id, level: sync_calls.append((user_id, level)),
     )
@@ -1732,10 +1734,10 @@ def test_api_settings_spice_clamps_out_of_range_level(client, monkeypatch):
     _logged_in_client(client)
     _configure_grimmory_admin()
     monkeypatch.setattr(grimmory_auth, "_admin_login", lambda base_url, u, p: "admin-token")
-    monkeypatch.setattr(grimmory_auth, "find_grimmory_user_id", lambda base_url, token, username: 42)
+    monkeypatch.setattr(grimmory_api, "find_grimmory_user_id", lambda base_url, token, username: 42)
     sync_calls = []
     monkeypatch.setattr(
-        grimmory_auth, "sync_restriction_level", lambda base_url, token, user_id, level: sync_calls.append(level)
+        grimmory_api, "sync_restriction_level", lambda base_url, token, user_id, level: sync_calls.append(level)
     )
 
     response = client.post("/api/settings/spice", json={"level": 99})
@@ -1783,9 +1785,9 @@ def test_api_settings_shelves_prompts_reconnect_when_no_valid_session(client, mo
 def test_api_settings_shelves_returns_own_shelves(client, monkeypatch):
     _logged_in_client(client)
     monkeypatch.setattr(grimmory_auth, "get_valid_access_token", lambda conn, u: "access-token")
-    monkeypatch.setattr(grimmory_auth, "get_own_grimmory_user_id", lambda base_url, token: 7)
+    monkeypatch.setattr(grimmory_api, "get_own_grimmory_user_id", lambda base_url, token: 7)
     monkeypatch.setattr(
-        library_check,
+        grimmory_api,
         "list_own_shelves",
         lambda base_url, token, own_id: [
             {"id": 1, "name": "Want to Read", "userId": own_id},
@@ -1807,12 +1809,12 @@ def test_api_settings_shelves_returns_own_shelves(client, monkeypatch):
 def test_api_settings_shelves_surfaces_library_check_unavailable(client, monkeypatch):
     _logged_in_client(client)
     monkeypatch.setattr(grimmory_auth, "get_valid_access_token", lambda conn, u: "access-token")
-    monkeypatch.setattr(grimmory_auth, "get_own_grimmory_user_id", lambda base_url, token: 7)
+    monkeypatch.setattr(grimmory_api, "get_own_grimmory_user_id", lambda base_url, token: 7)
 
     def raise_unavailable(*a, **k):
-        raise library_check.LibraryCheckUnavailable("shelf api down")
+        raise GrimmoryError("shelf api down")
 
-    monkeypatch.setattr(library_check, "list_own_shelves", raise_unavailable)
+    monkeypatch.setattr(grimmory_api, "list_own_shelves", raise_unavailable)
 
     response = client.get("/api/settings/shelves")
 
@@ -2525,3 +2527,17 @@ def test_api_admin_settings_save_blank_password_keeps_existing_password(client):
     conn.close()
     assert settings.password == "hunter2"
     assert settings.sync_interval_minutes == 45
+
+
+def test_api_login_runs_reading_status_sync_with_the_fresh_token(client, monkeypatch):
+    monkeypatch.setattr(grimmory_auth, "login", lambda username, password: ("fresh-access", "fresh-refresh", 7200))
+    synced = []
+    monkeypatch.setattr(
+        library_check, "sync_user_reading_status",
+        lambda conn, user_id, base_url, token: synced.append(token),
+    )
+
+    response = client.post("/api/login", json={"username": "kyle", "password": "hunter2"})
+
+    assert response.status_code == 200
+    assert synced == ["fresh-access"]

@@ -81,20 +81,25 @@ once at import in `app/dates.py` — restart after changing), `TBR_LOG_LEVEL`, `
   append-only `MIGRATIONS` list once. `BASELINE_SCHEMA_SQL` (migration 1) is frozen and holds the
   column comments. To change the schema, append a new migration function, never edit an old one.
   `python -m app.migrations backup` takes a manual backup.
-- **`grimmory_auth.py`** — auth against Grimmory *on behalf of a real person*: user login, the
-  refresh-token dance (`get_valid_access_token`, lock-per-user since Grimmory rotates/revokes on
-  every use), and the separate admin-privileged actions used for the "spice" content-rating scale.
-- **`library_check.py`** — talks to Grimmory as one of two *service* accounts: the read-only sync
-  account (periodic catalog cache refresh + fuzzy ownership matching via `rapidfuzz`) and, via
-  `sync_user_reading_status`, applies a logged-in user's own Grimmory reading status onto their local
+- **`sources/`** — everything that talks to a library server. `base.py` defines the
+  `LibrarySource` protocol and its `Capability` set, `auth.py` the `AuthProvider` protocol, and
+  `get_source()`/`get_auth_provider()` pick the backend (`TBR_LIBRARY_SOURCE`, only `grimmory` so
+  far). Only `/api/login` goes through the interfaces yet; the other callers move in plan step 6
+  (`docs/ARCHITECTURE-PLAN.md`). Under `sources/grimmory/`:
+  - **`client.py`** — `GrimmoryClient`, the only HTTP client for Grimmory: bearer token, one log
+    line per call and one error type, `GrimmoryError` (`status_code`, `is_auth_rejection`). A
+    token Grimmory rejects (401/403) is evicted from the access-token cache by the client itself.
+  - **`api.py`** — one function per Grimmory REST endpoint (books, sessions, shelves, covers,
+    progress write-backs, content restrictions).
+  - **`auth.py`** — signing in: users' login and the refresh-token dance (`get_valid_access_token`,
+    lock-per-user since Grimmory rotates/revokes on every use), plus the sync and admin accounts.
+  - **`source.py`** — `GrimmorySource`/`GrimmoryAuthProvider`, thin adapters over `api.py`/`auth.py`.
+- **`library_check.py`** — catalog sync with the read-only sync account (catalog cache refresh +
+  fuzzy ownership matching via `rapidfuzz`) and, via `sync_user_reading_status`, applies a logged-in user's own Grimmory reading status onto their local
   shelves. Also runs the app's only background task, `run_periodic_sync` (started in `main.py`'s
   lifespan, skipped when `TBR_ENVIRONMENT=test`), which loops forever syncing every known user's
   reading status and then the catalog. Reading sessions are cached locally per entry; a finished
   entry's cache is only trusted once marked final (`is_session_cache_final`).
-- **`sources/grimmory/client.py`** — `GrimmoryClient`, the only HTTP client for Grimmory: bearer
-  token, one log line per call (timing, status, truncated error bodies) and one error type,
-  `GrimmoryError` (`status_code`, `is_auth_rejection`). Every Grimmory call goes through it; tests
-  fake Grimmory with the `fake_grimmory` fixture in `tests/conftest.py`.
 - **`stat_tiles.py` / `reading_calendar.py`** — pure functions over `TBREntryDetail` + raw Grimmory
   session dicts that build the stats/calendar pages' tiles/heatmap/burndown-chart data (the actual
   SVG/chart rendering is client-side now — see `frontend/src/lib/utils/burndown.ts`). No I/O.
@@ -120,15 +125,15 @@ state pick one — see `(app)/+layout.svelte` and `CalendarSection.svelte`.
 
 ### Three distinct Grimmory account types — don't conflate them
 
-1. **The logged-in user's own credentials** (`grimmory_auth.login`) — used for sign-in and reading
+1. **The logged-in user's own credentials** (`sources/grimmory/auth.py`'s `login`) — used for sign-in and reading
    status/session data scoped to that person. Password is never stored; only the rotating refresh
    token is persisted (`users.grimmory_refresh_token`). Access tokens are cached in memory per
    user (`_access_token_cache`) so not every request burns a refresh.
 2. **A dedicated read-only sync account** (`library_settings` table, configured at
-   `/admin/settings`) — used by `library_check.py` for the periodic full-catalog fetch. Logs in
-   fresh on every call.
+   `/admin/settings`; its URL is `GRIMMORY_BASE_URL` like every other account) — used by
+   `library_check.py` for the periodic full-catalog fetch. Logs in fresh on every call.
 3. **A separate admin-privileged account** (`grimmory_admin_settings` table) — used only by
-   `grimmory_auth.py`'s content-restriction endpoints for the spice scale. Logs in fresh on every call.
+   the content-restriction endpoints in `sources/grimmory/api.py` for the spice scale. Logs in fresh on every call.
 
 ### `/admin` and `/admin/settings` have no in-app authorization
 
@@ -173,8 +178,9 @@ format allows; trim a bloated `# Description:` the same way you would any other 
 
 Backend tests use FastAPI's `TestClient` against the real `app` object with a per-test SQLite DB
 (`monkeypatch.setenv("TBR_DB_PATH", str(tmp_path / "test.db"))`) and a fake `TBR_SECRET_KEY`/
-`GRIMMORY_BASE_URL` — see the `client` fixture at the top of `tests/test_api.py`. Grimmory network
-calls are monkeypatched at the function level (e.g. `monkeypatch.setattr(grimmory_auth, "login", ...)`)
-rather than mocked at the `httpx` layer. Reuse that fixture pattern for new route tests instead of
+`GRIMMORY_BASE_URL` — see the `client` fixture at the top of `tests/test_api.py`. Route tests
+monkeypatch Grimmory at the function level (e.g. `monkeypatch.setattr(grimmory_auth, "login", ...)`,
+where `grimmory_auth` is `app.sources.grimmory.auth`); tests of the Grimmory calls themselves use
+the `fake_grimmory` fixture in `tests/conftest.py` (an `httpx.MockTransport`). Reuse that fixture pattern for new route tests instead of
 inventing a new one. There is no automated frontend test suite yet — verify UI changes in a real
 browser (e.g. via the `run` skill) against a locally running backend.

@@ -221,7 +221,7 @@ class ShelfOptionOut(BaseModel):
 
 class ShelfOptionsOut(BaseModel):
     shelves: list[ShelfOptionOut]
-    # "reconnect_needed" | not-configured | a LibraryCheckUnavailable message - always 200, never raised.
+    # "reconnect_needed" | not-configured | a GrimmoryError message - always 200, never raised.
     error: Optional[str] = None
 
 

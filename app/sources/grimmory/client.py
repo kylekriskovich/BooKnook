@@ -27,7 +27,7 @@ _ERROR_BODY_LOG_LIMIT_BYTES = 500
 
 _START_TIME_KEY = "booknook_request_start"
 
-# Called with a token Grimmory rejected (401/403) so it stops being reused; set by grimmory_auth.
+# Called with a token Grimmory rejected (401/403) so it stops being reused; set by auth.py.
 on_token_rejected: Optional[Callable[[str], None]] = None
 
 

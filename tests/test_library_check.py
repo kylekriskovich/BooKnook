@@ -4,7 +4,9 @@ import httpx
 import pytest
 
 from app import migrations
+from app.sources.grimmory.client import GrimmoryError
 from app import library_check, models
+from app.sources.grimmory import api as grimmory_api
 
 # Captured before any test's autouse fixture (see stub_shelf_sync below) replaces these module
 # attributes — the few places a test needs the *real* function instead of the default stub used
@@ -94,7 +96,7 @@ class RoutingFakeClient:
         return False
 
     def get(self, path, params=None, headers=None):
-        if path == library_check.BOOKS_PATH:
+        if path == grimmory_api.BOOKS_PATH:
             return self._books_client.get(path, params=params, headers=headers)
         return self._cover_response
 
@@ -178,7 +180,7 @@ def test_is_configured_true_when_all_set(conn, configured_settings):
 
 
 def test_fetch_catalog_raises_when_not_configured(conn):
-    with pytest.raises(library_check.LibraryCheckUnavailable):
+    with pytest.raises(GrimmoryError):
         library_check.fetch_catalog(conn)
 
 
@@ -233,7 +235,7 @@ def test_fetch_catalog_raises_on_login_failure(conn, configured_settings, monkey
     fake_client = FakeClient(login_status=401)
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: fake_client)
 
-    with pytest.raises(library_check.LibraryCheckUnavailable):
+    with pytest.raises(GrimmoryError):
         library_check.fetch_catalog(conn)
 
 
@@ -501,11 +503,11 @@ def test_sync_catalog_failure_keeps_old_catalog_and_records_error(conn, monkeypa
     models.replace_library_catalog(conn, [_catalog_entry()])
 
     def fail(conn):
-        raise library_check.LibraryCheckUnavailable("boom")
+        raise GrimmoryError("boom")
 
     monkeypatch.setattr(library_check, "fetch_catalog", fail)
 
-    with pytest.raises(library_check.LibraryCheckUnavailable):
+    with pytest.raises(GrimmoryError):
         library_check.sync_catalog(conn)
 
     cached = models.get_library_catalog(conn)
@@ -544,7 +546,7 @@ def test_sync_all_user_reading_status_skips_users_without_a_session(conn, monkey
     monkeypatch.setenv("GRIMMORY_BASE_URL", "https://grimmory.example.com")
     models.get_or_create_user(conn, "alice")  # no grimmory_refresh_token set
 
-    from app import grimmory_auth
+    from app.sources.grimmory import auth as grimmory_auth
 
     calls = []
     monkeypatch.setattr(
@@ -562,7 +564,7 @@ def test_sync_all_user_reading_status_syncs_users_with_a_session(conn, monkeypat
     user = models.get_or_create_user(conn, "alice")
     models.set_grimmory_refresh_token(conn, user.id, "some-refresh")
 
-    from app import grimmory_auth
+    from app.sources.grimmory import auth as grimmory_auth
 
     monkeypatch.setattr(grimmory_auth, "get_valid_access_token", lambda conn, u: "fresh-access")
     synced = []
@@ -584,13 +586,13 @@ def test_sync_all_user_reading_status_one_user_failure_does_not_block_others(con
     ok_user = models.get_or_create_user(conn, "bob")
     models.set_grimmory_refresh_token(conn, ok_user.id, "refresh-b")
 
-    from app import grimmory_auth
+    from app.sources.grimmory import auth as grimmory_auth
 
     monkeypatch.setattr(grimmory_auth, "get_valid_access_token", lambda conn, u: "fresh-access")
 
     def fake_sync(conn, user_id, base_url, access_token):
         if user_id == failing_user.id:
-            raise library_check.LibraryCheckUnavailable("boom")
+            raise GrimmoryError("boom")
 
     synced = []
     monkeypatch.setattr(
@@ -925,7 +927,7 @@ class FullSyncFakeClient:
         return False
 
     def get(self, path, params=None, headers=None):
-        if path == library_check.BOOKS_PATH:
+        if path == grimmory_api.BOOKS_PATH:
             return FakeResponse(self._books_payload)
         if params is not None:  # paginated reading-sessions endpoint
             book_id = int(path.rsplit("/", 1)[-1])
@@ -958,7 +960,7 @@ def test_sync_ebook_finishing_pushes_paired_audiobook_to_100_percent(conn, monke
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: fake_client)
     posted = []
     monkeypatch.setattr(
-        library_check.grimmory_auth,
+        library_check,
         "update_book_progress_percent",
         lambda base_url, token, book_id, file_id, percent: posted.append(
             {"bookId": book_id, "fileProgress": {"bookFileId": file_id, "progressPercent": percent}}
@@ -1458,7 +1460,7 @@ def test_fetch_reading_sessions_for_book_raises_on_http_failure(monkeypatch):
 
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: FailingClient())
 
-    with pytest.raises(library_check.LibraryCheckUnavailable):
+    with pytest.raises(GrimmoryError):
         library_check.fetch_reading_sessions_for_book("https://grimmory.example.com", "token", 42)
 
 
@@ -1661,7 +1663,7 @@ def test_push_paired_edition_finished_pushes_progress_and_caches_sessions(conn, 
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: fake_client)
     posted = []
     monkeypatch.setattr(
-        library_check.grimmory_auth,
+        library_check,
         "update_book_progress_percent",
         lambda base_url, token, book_id, file_id, percent: posted.append(
             {"json": {"bookId": book_id, "fileProgress": {"bookFileId": file_id, "progressPercent": percent}}}
@@ -1711,7 +1713,7 @@ def test_list_own_shelves_filters_to_own_user(monkeypatch):
         {"id": 1, "name": "Want to Read", "userId": 7},
         {"id": 2, "name": "Public Faves", "userId": 99},
     ]
-    fake_client = ShelfFakeClient(get_responses={library_check.SHELVES_PATH: shelves})
+    fake_client = ShelfFakeClient(get_responses={grimmory_api.SHELVES_PATH: shelves})
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: fake_client)
 
     result = library_check.list_own_shelves(SHELF_BASE_URL, "token", own_grimmory_user_id=7)
@@ -1732,13 +1734,13 @@ def test_list_own_shelves_raises_on_http_failure(monkeypatch):
 
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: FailingClient())
 
-    with pytest.raises(library_check.LibraryCheckUnavailable):
+    with pytest.raises(GrimmoryError):
         library_check.list_own_shelves(SHELF_BASE_URL, "token", 7)
 
 
 def test_get_or_create_shelf_by_name_returns_existing_match_without_posting(monkeypatch):
     shelves = [{"id": 1, "name": "Want to Read", "userId": 7}]
-    fake_client = ShelfFakeClient(get_responses={library_check.SHELVES_PATH: shelves})
+    fake_client = ShelfFakeClient(get_responses={grimmory_api.SHELVES_PATH: shelves})
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: fake_client)
 
     shelf_id = library_check.get_or_create_shelf_by_name(SHELF_BASE_URL, "token", 7, "Want to Read")
@@ -1752,7 +1754,7 @@ def test_get_or_create_shelf_by_name_matches_existing_shelf_case_insensitively(m
     # must still be found by the initial GET - a Python `==` name comparison and Grimmory's own
     # case-insensitive collation used to disagree here, permanently blocking the sync.
     shelves = [{"id": 1, "name": "Want To Read", "userId": 7}]
-    fake_client = ShelfFakeClient(get_responses={library_check.SHELVES_PATH: shelves})
+    fake_client = ShelfFakeClient(get_responses={grimmory_api.SHELVES_PATH: shelves})
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: fake_client)
 
     shelf_id = library_check.get_or_create_shelf_by_name(SHELF_BASE_URL, "token", 7, "Want to Read")
@@ -1796,8 +1798,8 @@ def test_get_or_create_shelf_by_name_adopts_differently_cased_shelf_after_409(mo
 
 def test_get_or_create_shelf_by_name_creates_when_missing(monkeypatch):
     fake_client = ShelfFakeClient(
-        get_responses={library_check.SHELVES_PATH: []},
-        post_responses={library_check.SHELVES_PATH: {"id": 55, "name": "Want to Read"}},
+        get_responses={grimmory_api.SHELVES_PATH: []},
+        post_responses={grimmory_api.SHELVES_PATH: {"id": 55, "name": "Want to Read"}},
     )
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: fake_client)
 
@@ -1812,8 +1814,8 @@ def test_get_or_create_shelf_by_name_ignores_name_match_missing_an_id(monkeypatc
     # fall through to creating a fresh shelf instead of raising a bare KeyError.
     shelves = [{"name": "Want to Read", "userId": 7}]
     fake_client = ShelfFakeClient(
-        get_responses={library_check.SHELVES_PATH: shelves},
-        post_responses={library_check.SHELVES_PATH: {"id": 55, "name": "Want to Read"}},
+        get_responses={grimmory_api.SHELVES_PATH: shelves},
+        post_responses={grimmory_api.SHELVES_PATH: {"id": 55, "name": "Want to Read"}},
     )
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: fake_client)
 
@@ -1825,12 +1827,12 @@ def test_get_or_create_shelf_by_name_ignores_name_match_missing_an_id(monkeypatc
 
 def test_get_or_create_shelf_by_name_raises_when_created_shelf_has_no_id(monkeypatch):
     fake_client = ShelfFakeClient(
-        get_responses={library_check.SHELVES_PATH: []},
-        post_responses={library_check.SHELVES_PATH: {"name": "Want to Read"}},
+        get_responses={grimmory_api.SHELVES_PATH: []},
+        post_responses={grimmory_api.SHELVES_PATH: {"name": "Want to Read"}},
     )
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: fake_client)
 
-    with pytest.raises(library_check.LibraryCheckUnavailable):
+    with pytest.raises(GrimmoryError):
         library_check.get_or_create_shelf_by_name(SHELF_BASE_URL, "token", 7, "Want to Read")
 
 
@@ -1873,7 +1875,7 @@ def test_get_or_create_shelf_by_name_adopts_shelf_created_by_a_concurrent_sync(m
 def test_fetch_shelf_books_returns_payload(monkeypatch):
     books = [{"id": 42, "metadata": {"title": "Dune"}}]
     fake_client = ShelfFakeClient(
-        get_responses={library_check.SHELF_BOOKS_PATH.format(shelf_id=9): books}
+        get_responses={grimmory_api.SHELF_BOOKS_PATH.format(shelf_id=9): books}
     )
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: fake_client)
 
@@ -1900,7 +1902,7 @@ def test_assign_book_shelves_posts_expected_body(monkeypatch):
     )
 
     call = fake_client.post_calls[0]
-    assert call["path"] == library_check.BOOKS_SHELVES_PATH
+    assert call["path"] == grimmory_api.BOOKS_SHELVES_PATH
     assert set(call["json"]["bookIds"]) == {1, 2}
     assert call["json"]["shelvesToAssign"] == [10]
     assert call["json"]["shelvesToUnassign"] == [20]
@@ -1919,7 +1921,7 @@ def test_assign_book_shelves_raises_on_http_failure(monkeypatch):
 
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: FailingClient())
 
-    with pytest.raises(library_check.LibraryCheckUnavailable):
+    with pytest.raises(GrimmoryError):
         _REAL_ASSIGN_BOOK_SHELVES(SHELF_BASE_URL, "token", {1})
 
 
@@ -2097,11 +2099,11 @@ def test_shelf_sync_failure_propagates_uncaught(conn, monkeypatch):
     _fake_books_client([], monkeypatch)
 
     def raise_unavailable(*a, **k):
-        raise library_check.LibraryCheckUnavailable("shelf api down")
+        raise GrimmoryError("shelf api down")
 
     monkeypatch.setattr(library_check, "fetch_shelf_books", raise_unavailable)
 
-    with pytest.raises(library_check.LibraryCheckUnavailable):
+    with pytest.raises(GrimmoryError):
         library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
 
 
@@ -2109,7 +2111,7 @@ def test_sync_user_reading_status_raises_when_user_deleted_mid_sync(conn, monkey
     # Regression test: user_id no longer resolving to a row (e.g. deleted between the caller
     # loading it and this running) must surface as LibraryCheckUnavailable - the exception type
     # every caller already catches - not an AttributeError from a later `user.*` read.
-    with pytest.raises(library_check.LibraryCheckUnavailable):
+    with pytest.raises(GrimmoryError):
         library_check.sync_user_reading_status(conn, 999999, "https://grimmory.example.com", "token")
 
 

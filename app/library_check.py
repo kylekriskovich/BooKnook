@@ -8,9 +8,23 @@ from typing import Iterable, Optional
 
 from rapidfuzz import fuzz
 
-from app import grimmory_auth
+from app.sources.grimmory import auth as grimmory_auth
 from app.dates import parse_instant
-from app.sources.grimmory.client import LOGIN_PATH, GrimmoryClient, GrimmoryError, configured_base_url
+from app.sources.grimmory.api import (
+    assign_book_shelves,
+    fetch_book,
+    fetch_book_cover,
+    fetch_catalog_books,
+    fetch_reading_sessions_for_book,
+    fetch_shelf_books,
+    fetch_user_books,
+    get_or_create_shelf_by_name,
+    get_own_grimmory_user_id,
+    list_own_shelves,
+    update_book_progress_percent,
+)
+from app.sources.grimmory.auth import login_service_account as _login_service_account
+from app.sources.grimmory.client import GrimmoryError, configured_base_url
 from app.models import (
     Book,
     LibraryCatalogEntry,
@@ -51,14 +65,6 @@ logger = logging.getLogger(__name__)
 # Grimmory catalog sync + book matching for the library cross-check. The sync account's
 # credentials live in the library_settings table (/admin/settings); its URL is GRIMMORY_BASE_URL.
 
-BOOKS_PATH = "/api/v1/books"
-BOOK_PATH = "/api/v1/books/{book_id}"
-COVER_PATH = "/api/v1/media/book/{book_id}/cover"
-READING_SESSIONS_PATH = "/api/v1/reading-sessions/book/{book_id}"
-READING_SESSIONS_PAGE_SIZE = 100
-SHELVES_PATH = "/api/v1/shelves"
-SHELF_BOOKS_PATH = "/api/v1/shelves/{shelf_id}/books"
-BOOKS_SHELVES_PATH = "/api/v1/books/shelves"
 
 # Default names for the two Grimmory shelves this app keeps in sync - only used the first time a
 # user's shelf id is resolved; after that it's persisted on users.want_to_read_shelf_id/
@@ -104,7 +110,6 @@ def _is_audiobook(book: dict) -> bool:
 
 
 # Kept as an alias until every caller says GrimmoryError (step 2f).
-LibraryCheckUnavailable = GrimmoryError
 
 # Function Name: _config
 # Description: Reads the sync account's connection settings, if fully configured.
@@ -177,20 +182,13 @@ def _create_book_from_catalog_entry(db_connection, catalog_entry: LibraryCatalog
 def fetch_catalog(db_connection) -> list[LibraryCatalogEntry]:
     config = _config(db_connection)
     if config is None:
-        raise LibraryCheckUnavailable("Grimmory API is not configured")
+        raise GrimmoryError("Grimmory API is not configured")
     base_url, username, password = config
-
-    with GrimmoryClient(base_url) as grimmory:
-        # No token persistence - a fresh login happens on every call.
-        grimmory.token = grimmory.post(
-            LOGIN_PATH, action="service-account login", json={"username": username, "password": password}
-        ).json()["accessToken"]
-        books = grimmory.get_json(BOOKS_PATH, action="catalog fetch", params={"stripForListView": "true"})
-
+    token, books = fetch_catalog_books(base_url, username, password)
     entries = [_book_to_catalog_entry(book) for book in books]
     # Backfill grimmory_book_id/covers for any locally-known book that matches - reuses the
     # read-only service account's token, so this runs unattended without a user being logged in.
-    _apply_catalog_matches_to_local_books(db_connection, base_url, grimmory.token, entries)
+    _apply_catalog_matches_to_local_books(db_connection, base_url, token, entries)
     return entries
 
 # Function Name: _apply_catalog_matches_to_local_books
@@ -297,59 +295,6 @@ def find_owning_book_id(
     # grimmory_book_id), not a possibly-stale freshly-loaded catalog list.
     return find_book_id_claiming_grimmory_id(db_connection, grimmory_id, exclude_book_id)
 
-# Function Name: fetch_user_books
-# Description: Fetches a user's own Grimmory book list using their own access token.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - access_token (str): The user's own access token (not the read-only sync account).
-# Returns: Raw book payloads for the user's library (list[dict])
-def fetch_user_books(base_url: str, access_token: str) -> list[dict]:
-    # Includes readStatus/dateFinished (no stripForListView, unlike fetch_catalog).
-    return GrimmoryClient(base_url, access_token).get_json(BOOKS_PATH, action="user-books fetch")
-
-# Function Name: fetch_book
-# Description: Fetches one book's full payload by Grimmory id, for the calling user - used to
-#   read primaryFile.id (needed for grimmory_auth.update_book_progress_percent) since BooKnook
-#   doesn't otherwise persist a book's file id, only its book id.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - access_token (str): The calling user's own access token.
-# - grimmory_book_id (int): Grimmory's own id for the book.
-# Returns: Raw book payload (dict)
-def fetch_book(base_url: str, access_token: str, grimmory_book_id: int) -> dict:
-    return GrimmoryClient(base_url, access_token).get_json(
-        BOOK_PATH.format(book_id=grimmory_book_id), action=f"book fetch for book {grimmory_book_id}"
-    )
-
-# Function Name: fetch_reading_sessions_for_book
-# Description: Fetches every reading session Grimmory has recorded for one book, for the calling
-#   user, walking all pages.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - access_token (str): The calling user's own access token.
-# - grimmory_book_id (int): Grimmory's own id for the book.
-# Returns: Concatenated raw session list across all pages (list[dict])
-def fetch_reading_sessions_for_book(
-    base_url: str, access_token: str, grimmory_book_id: int
-) -> list[dict]:
-    sessions: list[dict] = []
-    with GrimmoryClient(base_url, access_token) as grimmory:
-        page = 0
-        while True:
-            body = grimmory.get_json(
-                READING_SESSIONS_PATH.format(book_id=grimmory_book_id),
-                action=f"reading-sessions fetch for book {grimmory_book_id}",
-                params={"page": page, "size": READING_SESSIONS_PAGE_SIZE},
-            )
-            sessions.extend(body.get("content") or [])
-            page += 1
-            # Nested Page format ({"content": [...], "page": {"totalPages": N}}), not flat -
-            # getting this wrong silently truncates results (confirmed in production).
-            total_pages = (body.get("page") or {}).get("totalPages") or 0
-            if page >= total_pages:
-                break
-    return sessions
-
 # Function Name: get_or_fetch_reading_sessions
 # Description: Serves a book's reading sessions from the local cache when possible. A "finished"
 #   entry's cache is only trusted once a live fetch made after the finish has settled marked it final
@@ -362,7 +307,7 @@ def fetch_reading_sessions_for_book(
 # - base_url (str): Grimmory base URL.
 # - access_token (str): The calling user's own access token.
 # - grimmory_book_id (int): Grimmory's own id for this edition.
-# Returns: Raw Grimmory-shaped session dicts (list[dict]). Raises LibraryCheckUnavailable exactly
+# Returns: Raw Grimmory-shaped session dicts (list[dict]). Raises GrimmoryError exactly
 #   like fetch_reading_sessions_for_book when a live fetch is needed and fails - callers keep
 #   their existing try/except pattern unchanged.
 def get_or_fetch_reading_sessions(
@@ -402,110 +347,6 @@ def _finish_has_settled(db_connection, entry_id: int) -> bool:
     if finished.tzinfo is None:
         finished = finished.replace(tzinfo=timezone.utc)
     return datetime.now(timezone.utc) - finished >= SESSION_CACHE_SETTLE_PERIOD
-
-# Function Name: list_own_shelves
-# Description: Fetches the calling user's own Grimmory shelves (never someone else's public ones).
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - access_token (str): The calling user's own access token.
-# - own_grimmory_user_id (int): The calling user's own Grimmory numeric id (see
-#   app/grimmory_auth.py:get_own_grimmory_user_id).
-# Returns: Raw shelf payloads owned by this user (list[dict])
-def list_own_shelves(base_url: str, access_token: str, own_grimmory_user_id: int) -> list[dict]:
-    # GET /api/v1/shelves returns own + public shelves mixed, no server-side owner filter.
-    shelves = GrimmoryClient(base_url, access_token).get_json(SHELVES_PATH, action="shelves fetch")
-    return [shelf for shelf in shelves if shelf.get("userId") == own_grimmory_user_id]
-
-# Function Name: _shelf_name_key
-# Description: Normalizes a shelf name for matching, to agree with Grimmory's case-insensitive
-#   duplicate check.
-# Parameters:
-# - name (str): Raw shelf name.
-# Returns: Normalized name (str)
-def _shelf_name_key(name: str) -> str:
-    return name.strip().casefold()
-
-# Function Name: get_or_create_shelf_by_name
-# Description: Idempotent get-or-create for a Grimmory shelf, keyed by name.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - access_token (str): The calling user's own access token.
-# - own_grimmory_user_id (int): The calling user's own Grimmory numeric id.
-# - name (str): Shelf name to find or create.
-# Returns: The shelf's Grimmory id (int)
-def get_or_create_shelf_by_name(
-    base_url: str, access_token: str, own_grimmory_user_id: int, name: str
-) -> int:
-    # GET-then-POST rather than relying on Grimmory's SHELF_ALREADY_EXISTS (409) - also means a
-    # shelf the user already made under this name is silently adopted.
-    target_key = _shelf_name_key(name)
-
-    def find_existing() -> Optional[int]:
-        for shelf in list_own_shelves(base_url, access_token, own_grimmory_user_id):
-            if shelf.get("id") is not None and _shelf_name_key(shelf.get("name") or "") == target_key:
-                return shelf["id"]
-        return None
-
-    existing = find_existing()
-    if existing is not None:
-        return existing
-    try:
-        body = GrimmoryClient(base_url, access_token).post(
-            SHELVES_PATH, action=f"create shelf {name!r}", json={"name": name, "publicShelf": False}
-        ).json()
-    except GrimmoryError as exc:
-        if exc.status_code != 409:
-            raise
-        # Lost a create race against a concurrent sync for the same user: adopt that shelf.
-        existing = find_existing()
-        if existing is not None:
-            return existing
-        raise GrimmoryError(f"Grimmory reported shelf {name!r} already exists but it isn't visible yet")
-    if body.get("id") is None:
-        raise GrimmoryError(f"Grimmory created shelf {name!r} but returned no id")
-    return body["id"]
-
-# Function Name: fetch_shelf_books
-# Description: Fetches every book currently on a Grimmory shelf.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - access_token (str): The calling user's own access token.
-# - shelf_id (int): Grimmory's own id for the shelf.
-# Returns: Raw book payloads (list[dict]), same shape as fetch_user_books' response.
-def fetch_shelf_books(base_url: str, access_token: str, shelf_id: int) -> list[dict]:
-    return GrimmoryClient(base_url, access_token).get_json(
-        SHELF_BOOKS_PATH.format(shelf_id=shelf_id), action=f"shelf-books fetch for shelf {shelf_id}"
-    )
-
-# Function Name: assign_book_shelves
-# Description: Batched shelf-membership assign/unassign for one or more books.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - access_token (str): The calling user's own access token.
-# - book_ids (set[int]): Grimmory book ids to apply the assign/unassign sets to.
-# - shelves_to_assign (set[int]): Shelf ids to add every book in book_ids to.
-# - shelves_to_unassign (set[int]): Shelf ids to remove every book in book_ids from.
-# Returns: None
-def assign_book_shelves(
-    base_url: str,
-    access_token: str,
-    book_ids: Iterable[int],
-    shelves_to_assign: Iterable[int] = frozenset(),
-    shelves_to_unassign: Iterable[int] = frozenset(),
-) -> None:
-    # shelves_to_assign/unassign apply uniformly to every book_id, not per-book - issue one call
-    # per distinct (assign-set, unassign-set) combination.
-    if not book_ids:
-        return
-    GrimmoryClient(base_url, access_token).post(
-        BOOKS_SHELVES_PATH,
-        action="assign-book-shelves",
-        json={
-            "bookIds": list(book_ids),
-            "shelvesToAssign": list(shelves_to_assign),
-            "shelvesToUnassign": list(shelves_to_unassign),
-        },
-    )
 
 # Function Name: _target_status
 # Description: Determines the shelf a Grimmory book belongs on, based on its readStatus.
@@ -596,7 +437,7 @@ def _paired_audiobook_grimmory_id(db_connection, ebook_grimmory_id: int) -> Opti
 # Description: Best-effort write-back for the "one book, two Grimmory records" split caused by
 #   Grimmory's own broken audiobook/ebook pairing (app.models.audiobook_pairings) - the moment
 #   either edition finishes, pushes the OTHER to 100% progress on Grimmory too (which Grimmory
-#   itself turns into readStatus=READ + dateFinished - see grimmory_auth.update_book_progress_percent),
+#   itself turns into readStatus=READ + dateFinished - see api.update_book_progress_percent),
 #   so they converge together instead of one silently lagging behind. Also imports the pushed
 #   edition's own sessions right away - _apply_status's finished guard is entry-level and never
 #   fires again for this entry afterward, so this is the only chance to cache them (see
@@ -622,33 +463,13 @@ def _push_paired_edition_finished(
         other_book = fetch_book(base_url, access_token, other_grimmory_book_id)
         book_file_id = (other_book.get("primaryFile") or {}).get("id")
         if book_file_id is not None:
-            grimmory_auth.update_book_progress_percent(
+            update_book_progress_percent(
                 base_url, access_token, other_grimmory_book_id, book_file_id, 100.0
             )
         sessions = fetch_reading_sessions_for_book(base_url, access_token, other_grimmory_book_id)
         add_cached_reading_sessions(db_connection, entry_id, other_book_type, sessions)
-    except LibraryCheckUnavailable as exc:
+    except GrimmoryError as exc:
         logger.warning("Paired-edition finish push failed for book %s: %s", other_grimmory_book_id, exc)
-
-# Function Name: fetch_book_cover
-# Description: Downloads a book's cover image from Grimmory.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - access_token (str): Access token to authenticate the request.
-# - grimmory_book_id: Grimmory's own id for the book.
-# Returns: (content bytes, content_type) tuple, or None if there's no cover or the request fails.
-def fetch_book_cover(
-    base_url: str, access_token: str, grimmory_book_id
-) -> Optional[tuple[bytes, str]]:
-    # Grimmory only serves covers behind a short-lived JWT, so this downloads once and the caller
-    # serves the bytes back out from local disk from then on.
-    try:
-        response = GrimmoryClient(base_url, access_token).request(
-            "GET", COVER_PATH.format(book_id=grimmory_book_id), action=f"cover fetch for book {grimmory_book_id}"
-        )
-    except GrimmoryError:
-        return None  # no cover (404) or unreachable; already logged
-    return response.content, response.headers.get("content-type", "image/jpeg")
 
 # Function Name: _maybe_download_cover
 # Description: Fetches and saves a cover for a book, if Grimmory has one.
@@ -674,21 +495,6 @@ def _maybe_download_cover(
     with open(path, "wb") as cover_file:
         cover_file.write(content)
     set_book_cover_url(db_connection, book_id, f"/covers/{book_id}.{ext}")
-
-# Function Name: _login_service_account
-# Description: Logs into Grimmory as the read-only sync account and returns an access token.
-# Parameters:
-# - base_url (str): Grimmory base URL.
-# - username (str): Service account username.
-# - password (str): Service account password.
-# Returns: Access token (str), or None if the login fails.
-def _login_service_account(base_url: str, username: str, password: str) -> Optional[str]:
-    try:
-        return GrimmoryClient(base_url).post(
-            LOGIN_PATH, action="service-account login", json={"username": username, "password": password}
-        ).json()["accessToken"]
-    except GrimmoryError:
-        return None
 
 # Function Name: download_cover_for_book
 # Description: Logs in with the read-only service account and downloads one book's cover -
@@ -749,7 +555,7 @@ def _ensure_shelf(
     if current_id is not None:
         return current_id
 
-    own_id = grimmory_auth.get_own_grimmory_user_id(base_url, access_token)
+    own_id = get_own_grimmory_user_id(base_url, access_token)
     shelf_id = get_or_create_shelf_by_name(base_url, access_token, own_id, default_name)
     setter(db_connection, user.id, shelf_id)
     return shelf_id
@@ -832,7 +638,7 @@ def sync_user_reading_status(
     user = get_user(db_connection, user_id)
     if user is None:
         # Deleted mid-sync - surface the exception type callers expect, not an AttributeError.
-        raise LibraryCheckUnavailable(f"No such user_id={user_id}")
+        raise GrimmoryError(f"No such user_id={user_id}")
     raw_books = _dedupe_by_grimmory_id(fetch_user_books(base_url, access_token))
     books = raw_books
     if not AUDIOBOOKS_ENABLED:
@@ -1046,7 +852,7 @@ def check_ownership(
 def sync_catalog(db_connection) -> None:
     try:
         entries = fetch_catalog(db_connection)
-    except LibraryCheckUnavailable as exc:
+    except GrimmoryError as exc:
         # On failure, records the error but leaves the last-good cached catalog in place.
         set_library_sync_state(db_connection, last_error=str(exc))
         raise
@@ -1074,7 +880,7 @@ def sync_catalog_now() -> None:
 # Returns: None
 def _sync_all_user_reading_status(db_connection) -> None:
 
-    base_url = os.environ.get(grimmory_auth.GRIMMORY_BASE_URL_ENV)
+    base_url = configured_base_url()
     if not base_url:
         return
     for user in list_users(db_connection):
@@ -1085,7 +891,7 @@ def _sync_all_user_reading_status(db_connection) -> None:
             continue
         try:
             sync_user_reading_status(db_connection, user.id, base_url, access_token)
-        except LibraryCheckUnavailable as exc:
+        except GrimmoryError as exc:
             # One user's failure never blocks the others.
             logger.exception("Background reading-status sync failed for user_id=%s", user.id)
 
@@ -1101,7 +907,7 @@ def _run_sync_cycle() -> int:
             return POLL_INTERVAL_WHEN_UNCONFIGURED_SECONDS
         try:
             sync_catalog(db_connection)
-        except LibraryCheckUnavailable:
+        except GrimmoryError:
             logger.exception("Grimmory catalog sync failed")
         return _sync_interval_seconds(db_connection)
     finally:
