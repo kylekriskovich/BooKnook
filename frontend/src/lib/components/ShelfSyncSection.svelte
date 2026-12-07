@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, describeError, unwrap } from '$lib/api/client';
+	import { auth } from '$lib/stores/auth.svelte';
 
 	let {
 		wantToReadShelfId: initialWantToReadShelfId,
@@ -119,14 +120,16 @@
 					{/each}
 				</select>
 			</label>
-			<label class="settings-checkbox-row">
-				<input type="checkbox" bind:checked={syncToDeviceEnabled} />
-				Sync to Device
-			</label>
-			<p class="empty-state">
-				Please note this will require you to set up the grimmory.koplugin separately.
-			</p>
-			{#if syncToDeviceEnabled}
+			{#if auth.can('device_shelf')}
+				<label class="settings-checkbox-row">
+					<input type="checkbox" bind:checked={syncToDeviceEnabled} />
+					Sync to Device
+				</label>
+				<p class="empty-state">
+					Please note this will require you to set up the grimmory.koplugin separately.
+				</p>
+			{/if}
+			{#if syncToDeviceEnabled && auth.can('device_shelf')}
 				<label>
 					Sync to Device shelf
 					<select bind:value={syncToDeviceShelfId}>

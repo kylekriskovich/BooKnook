@@ -911,6 +911,8 @@ export interface components {
             spice_level: number;
             /** Is Admin */
             is_admin: boolean;
+            /** Capabilities */
+            capabilities: string[];
         };
         /** OnboardingIn */
         OnboardingIn: {

@@ -45,6 +45,7 @@ def _to_me_out(user: User) -> schemas.MeOut:
         onboarded=user.onboarded,
         spice_level=user.spice_level,
         is_admin=is_admin(user),
+        capabilities=sorted(c.value for c in sources.active_capabilities()),
     )
 
 

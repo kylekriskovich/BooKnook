@@ -94,7 +94,7 @@
 	</div>
 </div>
 
-{#if data.settings.has_grimmory_session}
+{#if data.settings.has_grimmory_session && auth.can('shelves')}
 	<ShelfSyncSection
 		wantToReadShelfId={data.settings.want_to_read_shelf_id ?? null}
 		syncToDeviceEnabled={data.settings.sync_to_device_enabled}
@@ -102,7 +102,9 @@
 	/>
 {/if}
 
-<SpiceSection grimmoryAdminConfigured={data.settings.grimmory_admin_configured} spiceLabels={data.settings.spice_labels} />
+{#if auth.can('content_limits')}
+	<SpiceSection grimmoryAdminConfigured={data.settings.grimmory_admin_configured} spiceLabels={data.settings.spice_labels} />
+{/if}
 
 <div class="settings-section">
 	<div class="settings-section-title">Reading goal</div>

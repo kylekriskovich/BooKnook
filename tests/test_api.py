@@ -2555,3 +2555,20 @@ def test_api_tbr_routes_404_for_someone_elses_entry(client):
     assert client.get(f"/api/tbr/{entry.id}/sessions").status_code == 404
     assert client.post(f"/api/tbr/{entry.id}/physical", json={"owns_physical": True}).status_code == 404
     assert client.get(f"/api/tbr/{entry.id}/physical-sessions").status_code == 404
+
+
+def test_api_me_lists_the_library_capabilities(client):
+    _logged_in_client(client)
+
+    body = client.get("/api/me").json()
+
+    assert set(body["capabilities"]) == {
+        "sessions", "covers", "shelves", "device_shelf", "content_limits", "write_back"
+    }
+
+
+def test_api_me_lists_no_capabilities_without_a_library_server(client, monkeypatch):
+    _logged_in_client(client)
+    monkeypatch.delenv("GRIMMORY_BASE_URL")
+
+    assert client.get("/api/me").json()["capabilities"] == []

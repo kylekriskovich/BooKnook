@@ -8,7 +8,7 @@ from typing import Optional
 
 from app.models import get_service_account
 from app.sources.auth import AuthProvider
-from app.sources.base import Account, LibrarySource
+from app.sources.base import Account, Capability, LibrarySource
 
 LIBRARY_SOURCE_ENV = "TBR_LIBRARY_SOURCE"
 SUPPORTED_SOURCES = ("grimmory",)
@@ -25,6 +25,15 @@ def _account(settings) -> Optional[Account]:
     if settings and settings.username and settings.password:
         return Account(settings.username, settings.password)
     return None
+
+
+def active_capabilities() -> frozenset[Capability]:
+    """What the configured source supports; nothing when no server is configured."""
+    source_name()
+    from app.sources.grimmory.client import configured_base_url
+    from app.sources.grimmory.source import GrimmorySource
+
+    return GrimmorySource.capabilities if configured_base_url() else frozenset()
 
 
 def get_source(db_connection) -> Optional[LibrarySource]:

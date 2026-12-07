@@ -239,7 +239,7 @@ Storing the ledger (`daily_reading`) makes the calendar, stats and goal pages si
 | 3 | One service account + `settings` table | 2 h |
 | 4 | `require_admin`; split `main.py` into `routes/`; `owned_entry`/`client_today` deps; validation in schemas | 3–4 h |
 | 5 | `editions` + `reading_sessions` migration (with backup); drop the 5 old tables | 6–8 h |
-| 6 | `sync/` package calling only `LibrarySource`; Grimmory adapter rules (3.5, each with a test); capabilities in `/api/me`, frontend hides unsupported features; Abandoned shelf; one `_import_book` helper; `started_at`/progress computed in sync; book GET read-only; drop the in-memory stats cache | 5–8 h |
+| 6 | (Done except the `sync/` package and `_import_book`.) `sync/` package calling only `LibrarySource`; Grimmory adapter rules (3.5, each with a test); capabilities in `/api/me`, frontend hides unsupported features; Abandoned shelf; one `_import_book` helper; `started_at`/progress computed in sync; book GET read-only; drop the in-memory stats cache | 5–8 h |
 
 ### Phase B: one source of truth for reading (fixes the "stats feel wrong" feedback)
 | # | Step | Effort |

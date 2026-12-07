@@ -17,6 +17,11 @@ class AuthStore {
 		return this.user;
 	}
 
+	/** Whether the library server supports a feature (app/sources/base.py's Capability). */
+	can(capability: string): boolean {
+		return this.user?.capabilities.includes(capability) ?? false;
+	}
+
 	set(user: Me | null) {
 		this.user = user;
 	}

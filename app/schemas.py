@@ -22,6 +22,7 @@ class MeOut(BaseModel):
     onboarded: bool
     spice_level: int
     is_admin: bool
+    capabilities: list[str]  # app.sources.base.Capability values the library supports
 
 
 class BookOut(BaseModel):
