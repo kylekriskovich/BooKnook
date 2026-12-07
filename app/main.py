@@ -19,7 +19,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, R
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import cover_color, dates, grimmory_auth, library_check, reading_calendar, schemas, stat_tiles
+from app import cover_color, dates, grimmory_auth, library_check, migrations, reading_calendar, schemas, stat_tiles
 from app.grimmory_auth import GrimmoryLoginError
 from app.hardcover import HardcoverSearchError, search_hardcover
 from app.library_check import LibraryCheckUnavailable
@@ -48,7 +48,6 @@ from app.models import (
     get_tbr_entry,
     get_user,
     group_duplicate_reading_sessions,
-    init_db,
     list_aggregate_tbr,
     list_cached_reading_sessions,
     list_physical_reading_sessions,
@@ -167,7 +166,7 @@ async def spa_fallback(full_path: str) -> FileResponse:
 async def lifespan(app: FastAPI):
     db_connection = get_connection()
     try:
-        init_db(db_connection)
+        migrations.migrate(db_connection)
     finally:
         db_connection.close()
 

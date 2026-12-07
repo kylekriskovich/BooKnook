@@ -50,6 +50,33 @@ To update later, just rebuild — no need to re-clone or `git pull` first:
 docker compose up -d --build
 ```
 
+### Backups and database upgrades
+
+The database lives at `/data/tbr.db` in the `booknook-data` volume. When a new version needs to
+change the database, the app copies it to `/data/backups/` **before** changing anything, keeping the
+last 5 of those automatic copies. The log shows `Backed up database to ...` and then
+`Database migrated to schema vN`.
+
+Take a manual backup any time (never pruned):
+
+```bash
+docker exec booknook python -m app.migrations backup
+```
+
+Restore a backup (replace the file name with one from the `ls` output):
+
+```bash
+docker exec booknook ls /data/backups
+docker compose stop booknook
+docker cp booknook:/data/backups/<file>.db ./restore.db
+docker cp ./restore.db booknook:/data/tbr.db
+docker compose start booknook
+```
+
+Restoring an older backup onto a newer build re-runs the upgrade on startup. Restoring a backup from a
+newer build onto an older one is refused at startup (`Database is at schema vN ...`); deploy the newer
+build again instead.
+
 ### Releasing a new version (maintainers)
 
 Releases are plain semver git tags (e.g. `v0.1.0-alpha`), plus a `latest` tag that's deliberately

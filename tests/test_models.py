@@ -1,12 +1,13 @@
 import pytest
 
+from app import migrations
 from app import models
 
 
 @pytest.fixture
 def conn():
     connection = models.get_connection(":memory:")
-    models.init_db(connection)
+    migrations.migrate(connection)
     yield connection
     connection.close()
 
@@ -188,7 +189,7 @@ def test_add_tbr_entry_leaves_sort_order_none_for_non_wanted_status(conn):
     assert entry.sort_order is None
 
 
-def test_init_db_backfills_sort_order_for_legacy_wanted_entries(conn):
+def test_baseline_migration_backfills_sort_order_for_legacy_wanted_entries(conn):
     # Simulates rows written before sort_order existed (NULL), inserted directly to bypass
     # add_tbr_entry's own sort_order handling — same scenario a pre-upgrade database is in.
     user = models.create_user(conn, "Alice")
@@ -206,14 +207,14 @@ def test_init_db_backfills_sort_order_for_legacy_wanted_entries(conn):
     )
     conn.commit()
 
-    models.init_db(conn)  # re-run the (idempotent) backfill
+    migrations._m001_baseline(conn)
 
     entries = {e.book_id: e for e in models.list_tbr_entries_for_user(conn, user.id)}
     assert entries[newer.id].sort_order < entries[older.id].sort_order  # newest-added sorts first
 
     # Idempotent: running it again doesn't change already-backfilled values.
     before = {e.book_id: e.sort_order for e in models.list_tbr_entries_for_user(conn, user.id)}
-    models.init_db(conn)
+    migrations._m001_baseline(conn)
     after = {e.book_id: e.sort_order for e in models.list_tbr_entries_for_user(conn, user.id)}
     assert before == after
 

@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app import migrations
 from app import grimmory_auth, hardcover, library_check, main, models
 from app.main import COOKIE_NAME, app, sign_session_cookie
 from app.metadata import SearchResult
@@ -36,7 +37,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv(grimmory_auth.GRIMMORY_BASE_URL_ENV, "https://grimmory.example.com")
     monkeypatch.setattr(library_check, "sync_user_reading_status", lambda *a, **k: None)
     conn = models.get_connection(db_path)
-    models.init_db(conn)
+    migrations.migrate(conn)
     conn.close()
     return TestClient(app)
 
@@ -2146,16 +2147,14 @@ def test_api_admin_pair_audiobook_422s_and_leaves_no_partial_write_on_conflict(c
     conn.close()
 
 
-def test_init_db_backfills_linked_editions_from_audiobook_pairings(tmp_path):
-    # DESIGN-multi-edition-refactor.md Phase 1: a pre-existing audiobook_pairings row (from before
-    # linked_editions existed) must be backfilled the next time init_db runs, and re-running init_db
-    # again must not duplicate it.
+def test_baseline_migration_backfills_linked_editions_from_audiobook_pairings(tmp_path):
+    # A pre-versioning database with an audiobook_pairings row gets it copied into linked_editions.
     conn = models.get_connection(str(tmp_path / "backfill.db"))
-    models.init_db(conn)
+    migrations.migrate(conn)
     models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=1)
 
-    models.init_db(conn)
-    models.init_db(conn)  # idempotency check
+    migrations._m001_baseline(conn)
+    migrations._m001_baseline(conn)  # idempotency check
 
     assert models.get_linked_editions(conn) == [
         models.LinkedEdition(edition_grimmory_id=2, ebook_grimmory_id=1, format="AUDIOBOOK")
@@ -2163,16 +2162,16 @@ def test_init_db_backfills_linked_editions_from_audiobook_pairings(tmp_path):
     conn.close()
 
 
-def test_init_db_backfill_reconciles_legacy_duplicate_audiobook_pairings(tmp_path):
+def test_baseline_migration_reconciles_legacy_duplicate_audiobook_pairings(tmp_path):
     # Two legacy audiobook_pairings rows sharing an ebook (only possible pre-migration, before
     # linked_editions' UNIQUE(ebook_grimmory_id, format) existed) collide on the INSERT OR IGNORE
     # backfill - the losing row must be cleaned out of audiobook_pairings too, not left dangling.
     conn = models.get_connection(str(tmp_path / "backfill_dup.db"))
-    models.init_db(conn)
+    migrations.migrate(conn)
     models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=1)
     models.set_audiobook_pairing(conn, audiobook_grimmory_id=3, ebook_grimmory_id=1)
 
-    models.init_db(conn)
+    migrations._m001_baseline(conn)
 
     linked = models.get_linked_editions(conn)
     assert len(linked) == 1

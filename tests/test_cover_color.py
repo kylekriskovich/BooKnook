@@ -4,6 +4,7 @@ import httpx
 import pytest
 from PIL import Image
 
+from app import migrations
 from app import cover_color, models
 
 
@@ -16,7 +17,7 @@ def _solid_png_bytes(rgb):
 @pytest.fixture
 def conn():
     connection = models.get_connection(":memory:")
-    models.init_db(connection)
+    migrations.migrate(connection)
     yield connection
     connection.close()
 

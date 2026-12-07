@@ -3,6 +3,7 @@ import datetime as dt
 import httpx
 import pytest
 
+from app import migrations
 from app import library_check, models
 
 # Captured before any test's autouse fixture (see stub_shelf_sync below) replaces these module
@@ -135,7 +136,7 @@ def covers_tmp_dir(tmp_path, monkeypatch):
 @pytest.fixture
 def conn():
     connection = models.get_connection(":memory:")
-    models.init_db(connection)
+    migrations.migrate(connection)
     yield connection
     connection.close()
 
@@ -519,7 +520,7 @@ def test_sync_catalog_failure_keeps_old_catalog_and_records_error(conn, monkeypa
 
 def test_run_sync_cycle_returns_poll_interval_when_unconfigured(monkeypatch):
     test_conn = models.get_connection(":memory:")
-    models.init_db(test_conn)
+    migrations.migrate(test_conn)
     monkeypatch.setattr(library_check, "get_connection", lambda: test_conn)
 
     seconds = library_check._run_sync_cycle()

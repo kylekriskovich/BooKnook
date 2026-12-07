@@ -23,6 +23,8 @@ instance, not a two-service deployment.
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
 export TBR_SECRET_KEY=dev-secret GRIMMORY_BASE_URL=https://your-grimmory-instance
+export TBR_ENVIRONMENT=test   # skips the background Grimmory sync loop, so a local instance
+                              # can't overwrite real reading-status data
 uvicorn app.main:app --reload
 
 # Backend tests (pytest, no config file — just run from repo root)
@@ -34,7 +36,7 @@ pytest -k library_check
 # Frontend (separate terminal; proxies /api, /covers, /health to the backend above — see
 # frontend/vite.config.ts)
 cd frontend
-npm install
+npm install --legacy-peer-deps   # openapi-typescript's peer range lags the TS version
 npm run dev          # http://localhost:5173
 npm run check         # svelte-check + TypeScript
 npm run generate-api   # regenerate src/lib/api/schema.d.ts from the backend's live OpenAPI schema
@@ -50,7 +52,12 @@ docker compose up -d --build
 ```
 
 There is no lint/format/typecheck command configured for the backend. The frontend has
-`npm run check` (svelte-check + TypeScript) but no separate lint/format step either.
+`npm run check` (svelte-check + TypeScript) but no separate lint/format step either. CI
+(`.github/workflows/ci.yml`) runs exactly `pytest` and `npm run check` on PRs/pushes to `main` and
+`develop`; branch protection requires both.
+
+Other env vars (see `.env.example`): `TBR_TIMEZONE` (one IANA zone for the whole deployment, read
+once at import in `app/dates.py` — restart after changing), `TBR_LOG_LEVEL`, `TBR_DB_PATH`.
 
 ## Architecture
 
@@ -68,12 +75,12 @@ There is no lint/format/typecheck command configured for the backend. The fronte
   `models.py`. Secrets (`grimmory_refresh_token`, stored passwords/API keys) are never included in
   any response — settings endpoints only ever expose whether a secret is set
   (`password_set`/`hardcover_api_key_set`/`has_grimmory_session`), never the value.
-- **`models.py`** — the entire SQLite schema (`SCHEMA_SQL`) plus every CRUD function. No ORM, no
-  migrations framework: `init_db()` runs `CREATE TABLE IF NOT EXISTS` then a hand-rolled sequence of
-  `ALTER TABLE ... ADD COLUMN` / `DROP COLUMN` calls guarded by `try/except sqlite3.OperationalError`
-  (each guarded by a comment explaining what it's for and when it was added). When adding a column,
-  follow that exact pattern — add it to `SCHEMA_SQL` for fresh databases *and* append an `ALTER TABLE`
-  step for existing ones.
+- **`models.py`** — every CRUD function and the dataclasses. No ORM.
+- **`migrations.py`** — the SQLite schema. `migrate()` runs on startup: it reads `PRAGMA
+  user_version`, backs the database up to `backups/` beside it, then runs each pending entry of the
+  append-only `MIGRATIONS` list once. `BASELINE_SCHEMA_SQL` (migration 1) is frozen and holds the
+  column comments. To change the schema, append a new migration function, never edit an old one.
+  `python -m app.migrations backup` takes a manual backup.
 - **`grimmory_auth.py`** — auth against Grimmory *on behalf of a real person*: user login, the
   refresh-token dance (`get_valid_access_token`, lock-per-user since Grimmory rotates/revokes on
   every use), and the separate admin-privileged actions used for the "spice" content-rating scale.
@@ -81,7 +88,11 @@ There is no lint/format/typecheck command configured for the backend. The fronte
   account (periodic catalog cache refresh + fuzzy ownership matching via `rapidfuzz`) and, via
   `sync_user_reading_status`, applies a logged-in user's own Grimmory reading status onto their local
   shelves. Also runs the app's only background task, `run_periodic_sync` (started in `main.py`'s
-  lifespan), which loops forever syncing every known user's reading status and then the catalog.
+  lifespan, skipped when `TBR_ENVIRONMENT=test`), which loops forever syncing every known user's
+  reading status and then the catalog. Reading sessions are cached locally per entry; a finished
+  entry's cache is only trusted once marked final (`is_session_cache_final`).
+- **`grimmory_http.py`** — shared `httpx` event hooks that log every Grimmory API call (timing,
+  status, truncated error bodies). New Grimmory call sites should use it.
 - **`stat_tiles.py` / `reading_calendar.py`** — pure functions over `TBREntryDetail` + raw Grimmory
   session dicts that build the stats/calendar pages' tiles/heatmap/burndown-chart data (the actual
   SVG/chart rendering is client-side now — see `frontend/src/lib/utils/burndown.ts`). No I/O.
@@ -109,7 +120,8 @@ state pick one — see `(app)/+layout.svelte` and `CalendarSection.svelte`.
 
 1. **The logged-in user's own credentials** (`grimmory_auth.login`) — used for sign-in and reading
    status/session data scoped to that person. Password is never stored; only the rotating refresh
-   token is persisted (`users.grimmory_refresh_token`).
+   token is persisted (`users.grimmory_refresh_token`). Access tokens are cached in memory per
+   user (`_access_token_cache`) so not every request burns a refresh.
 2. **A dedicated read-only sync account** (`library_settings` table, configured at
    `/admin/settings`) — used by `library_check.py` for the periodic full-catalog fetch. Logs in
    fresh on every call.
@@ -130,7 +142,8 @@ Several `books`/`tbr_entries` columns are always overwritten from Grimmory on sy
 user-editable (`page_count`, `rating`, `grimmory_book_id`, `finished_at` when Grimmory has its own
 `dateFinished`), while others are local-only and can diverge (`started_at` unless
 `started_at_manual` is set). When touching sync logic or the dates form, check the column comment in
-`models.py`'s `SCHEMA_SQL` first — it documents which side owns each field and why.
+`migrations.py`'s `BASELINE_SCHEMA_SQL` (and any later migration touching it) first — it documents
+which side owns each field and why.
 
 ### PWA
 

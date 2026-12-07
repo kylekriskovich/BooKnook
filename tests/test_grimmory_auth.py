@@ -4,12 +4,12 @@ import time
 import httpx
 import pytest
 
+from app import migrations
 from app import grimmory_auth, library_check
 from app.models import (
     User,
     get_connection,
     get_or_create_user,
-    init_db,
     set_grimmory_refresh_token,
 )
 
@@ -43,7 +43,7 @@ def base_url(monkeypatch):
 @pytest.fixture
 def conn():
     connection = get_connection(":memory:")
-    init_db(connection)
+    migrations.migrate(connection)
     yield connection
     connection.close()
 

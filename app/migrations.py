@@ -1,0 +1,424 @@
+"""Versioned SQLite schema migrations, tracked with PRAGMA user_version."""
+
+from __future__ import annotations
+
+import glob
+import logging
+import os
+import sqlite3
+import sys
+from datetime import datetime, timezone
+from typing import Callable, Optional
+
+logger = logging.getLogger(__name__)
+
+# Automatic pre-migration backups kept per backup folder; manual backups are never pruned.
+AUTO_BACKUPS_KEPT = 5
+
+# Schema as of the switch to versioned migrations (migration 1). Frozen: change the schema by
+# appending a migration to MIGRATIONS, never by editing this.
+BASELINE_SCHEMA_SQL = """
+-- name is the user's Grimmory username; rows are created lazily on first login (grimmory_auth.py),
+-- not seeded. view_preference/calendar_view_preference are independent 'spine'|'cover' /
+-- 'grid'|'list' toggles for the home screen and the Reading Calendar respectively.
+-- onboarded tracks the first-login goal-setting prompt (/onboarding).
+-- grimmory_refresh_token is this user's rotating Grimmory refresh token (grimmory_auth.py:
+-- get_valid_access_token); cleared to NULL on a rejected refresh, so its presence means "believed
+-- valid," not "guaranteed valid." spice_level (0-5) is the user's chili-pepper content-rating ceiling.
+-- want_to_read_shelf_id / sync_to_device_shelf_id are Grimmory's own numeric shelf ids (not local
+-- foreign keys) backing the "Want to Read" mirror and the opt-in "Sync to Device" KOReader shelf
+-- (see library_check.py's sync_user_reading_status); NULL until resolved.
+-- sync_to_device_enabled is the opt-in flag for that second shelf (default off); its shelf id is
+-- kept even while disabled so re-enabling doesn't need to re-resolve it.
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    view_preference TEXT NOT NULL DEFAULT 'spine',
+    onboarded INTEGER NOT NULL DEFAULT 0,
+    grimmory_refresh_token TEXT,
+    spice_level INTEGER NOT NULL DEFAULT 0,
+    calendar_view_preference TEXT NOT NULL DEFAULT 'grid',
+    want_to_read_shelf_id INTEGER,
+    sync_to_device_enabled INTEGER NOT NULL DEFAULT 0,
+    sync_to_device_shelf_id INTEGER
+);
+
+-- page_count / grimmory_book_id / cover_color / format are always overwritten from Grimmory on
+-- sync, never user-editable. grimmory_book_id is needed to fetch this book's reading sessions by
+-- Grimmory's id (stat_tiles.py); NULL until matched (library_check.py:_sync_book_metadata).
+-- cover_color is a sampled "#rrggbb" average used for Reading Calendar bars/swatches
+-- (cover_color.py:ensure_cover_color); NULL until first computed, or forever if the cover can't be
+-- decoded (callers fall back to a palette). format is Grimmory's primaryFile.bookType
+-- ("EPUB"/"AUDIOBOOK"/...), used to label session tiles by media type.
+-- manual_match_grimmory_id is an admin override (POST /api/admin/books/{id}/match) that takes
+-- priority over the fuzzy matcher in library_check.resolve_catalog_match; stores
+-- library_catalog.grimmory_id (stable across catalog rebuilds), never library_catalog.id (that
+-- table is rebuilt from scratch on every sync). NULL means no override.
+CREATE TABLE IF NOT EXISTS books (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    author TEXT,
+    isbn TEXT UNIQUE,
+    cover_url TEXT,
+    published_date TEXT,
+    page_count INTEGER,
+    grimmory_book_id INTEGER,
+    cover_color TEXT,
+    manual_match_grimmory_id INTEGER,
+    format TEXT
+);
+
+-- status is 'wanted'|'reading'|'finished', driven by the Grimmory sync
+-- (library_check.sync_user_reading_status) or set directly when adding a book onto a shelf.
+-- finished_at comes from Grimmory's dateFinished (falls back to sync time), buckets the "Finished
+-- in {year}" shelf, and is user-editable (POST /tbr/{id}/dates) — edits are best-effort pushed
+-- back to Grimmory (grimmory_auth.py:update_book_finished_date).
+-- started_at is a local-only YYYY-MM-DD date (Grimmory has no such field): auto-set on first
+-- 'reading', refined from the first real session once one exists, and directly user-editable.
+-- started_at_manual marks a real user edit so it's never auto-overwritten, distinguishing it from
+-- an auto-guess. rating mirrors Grimmory's personalRating; always overwritten, not user-editable.
+-- sort_order is the user's manual ordering, meaningful only for status='wanted' (reading/finished
+-- order by added_at/finished_at instead); NULL until backfilled, never NULL afterward for a live
+-- wanted entry. audiobook_progress_percent mirrors Grimmory's Book.audiobookProgress.percentage —
+-- a fallback used when session data is empty, since Grimmory never populates session progress
+-- deltas for audiobooks. owns_physical is per-user (never sourced from Grimmory's own physical
+-- tag, which is catalog-wide across every account — confirmed empirically), set via
+-- POST /tbr/{id}/physical. physical_page_count is this printing's own page count, separate from
+-- books.page_count; editing it reshapes past physical sessions' computed percentages, an accepted
+-- tradeoff (stat_tiles.physical_session_to_grimmory_shape). reading_progress_percent is the
+-- unified high-water-mark progress (ebook sessions + physical + audiobook fallback, see
+-- main._unified_progress_and_estimated_page) — persisted only when GET /api/book/{id} computes it
+-- live, so it's a fast no-extra-query read for the wanted-queue's reading head start
+-- (stat_tiles._reading_head_start_days) but can go stale until that book's detail page is next
+-- viewed; NULL until first computed, or once an entry leaves "reading" status.
+CREATE TABLE IF NOT EXISTS tbr_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    book_id INTEGER NOT NULL REFERENCES books(id),
+    status TEXT NOT NULL DEFAULT 'wanted',
+    added_at TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at TEXT,
+    started_at TEXT,
+    started_at_manual INTEGER NOT NULL DEFAULT 0,
+    rating INTEGER,
+    sort_order INTEGER,
+    audiobook_progress_percent REAL,
+    owns_physical INTEGER NOT NULL DEFAULT 0,
+    physical_page_count INTEGER,
+    reading_progress_percent REAL,
+    UNIQUE(user_id, book_id)
+);
+
+-- Manually-logged physical reading sessions (DESIGN-multi-edition-refactor.md Decisions 7-9),
+-- keyed by start_page/end_page rather than a percentage. Converted to a Grimmory-shaped session
+-- dict at read time using tbr_entries.physical_page_count (stat_tiles.py:
+-- physical_session_to_grimmory_shape), so an edit to either never needs a separate recompute step.
+-- Entry-id-keyed (per-user), unlike linked_editions below — physical ownership isn't a catalog fact.
+CREATE TABLE IF NOT EXISTS physical_reading_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_id INTEGER NOT NULL REFERENCES tbr_entries(id) ON DELETE CASCADE,
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL,
+    start_page INTEGER NOT NULL,
+    end_page INTEGER NOT NULL
+);
+
+-- Local cache of the Grimmory catalog, refreshed by app.library_check.
+-- format mirrors books.format — lets the admin "In library" list split off audiobooks without a
+-- per-book lookup.
+CREATE TABLE IF NOT EXISTS library_catalog (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    isbn13 TEXT,
+    isbn10 TEXT,
+    authors TEXT,
+    published_date TEXT,
+    grimmory_id INTEGER,
+    format TEXT
+);
+
+-- Manual admin-asserted pairing between an audiobook and its ebook counterpart, both left as
+-- separate Grimmory books (see AUDIOBOOKS_ENABLED in library_check.py). Bookkeeping for the admin
+-- UI only — reading status/stats still come only from the ebook's own Grimmory data. Keyed by
+-- Grimmory's own catalog ids (stable across catalog rebuilds), never library_catalog.id.
+-- DEPRECATED as of DESIGN-multi-edition-refactor.md Phase 1, superseded by linked_editions below.
+-- Kept dual-written to (main.py:api_admin_pair_audiobook) only for the Phase 1-3 transition window.
+CREATE TABLE IF NOT EXISTS audiobook_pairings (
+    audiobook_grimmory_id INTEGER PRIMARY KEY,
+    ebook_grimmory_id INTEGER NOT NULL
+);
+
+-- Generalized replacement for audiobook_pairings — one row per non-ebook "linked edition" of a
+-- book (audiobook today, physical planned). Catalog-id-keyed like audiobook_pairings was, not
+-- local book_id-keyed, since an admin can pair an edition before any user has shelved the book.
+-- edition_grimmory_id is this edition's own catalog id (PRIMARY KEY, one ebook per edition).
+-- ebook_grimmory_id is the anchor it's linked to; format distinguishes the edition kind
+-- ('AUDIOBOOK' today). UNIQUE(ebook_grimmory_id, format) caps it at one linked edition of a given
+-- format per ebook. Physical ownership does NOT live here — see tbr_entries.owns_physical instead,
+-- since it's a per-user fact, not a catalog one.
+CREATE TABLE IF NOT EXISTS linked_editions (
+    edition_grimmory_id INTEGER PRIMARY KEY,
+    ebook_grimmory_id INTEGER NOT NULL,
+    format TEXT NOT NULL,
+    UNIQUE(ebook_grimmory_id, format)
+);
+
+-- Single-row table tracking the last catalog sync attempt.
+CREATE TABLE IF NOT EXISTS library_sync_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    last_synced_at TEXT,
+    last_error TEXT
+);
+
+-- Single-row table holding the Grimmory connection settings, editable from /admin/settings.
+CREATE TABLE IF NOT EXISTS library_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    base_url TEXT,
+    username TEXT,
+    password TEXT,
+    sync_interval_minutes INTEGER NOT NULL DEFAULT 60
+);
+
+-- Single-row table holding book-search provider settings, editable from /admin/settings.
+-- Separate from library_settings — this is about metadata search when adding a book, not the
+-- library cross-check sync.
+CREATE TABLE IF NOT EXISTS search_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    hardcover_api_key TEXT
+);
+
+-- Single-row table holding a second, *admin-privileged* Grimmory account, editable from
+-- /admin/settings — separate from library_settings' dedicated read-only sync account. Used by
+-- app/grimmory_auth.py for the handful of actions that need Grimmory admin rights on a user's
+-- behalf (managing content restrictions for the spice scale) — never persisted as a token, only
+-- this username/password, and a fresh admin login happens on every call (see
+-- app/grimmory_auth.py).
+CREATE TABLE IF NOT EXISTS grimmory_admin_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    username TEXT,
+    password TEXT
+);
+
+-- One row per (user, timeframe). v1 only ever creates 'year' rows (see SPEC.md > Goals — month/
+-- week are a deferred follow-up); target_count is edited in place, since progress is computed
+-- live from tbr_entries.finished_at rather than stored on the goal.
+CREATE TABLE IF NOT EXISTS goals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    timeframe TEXT NOT NULL DEFAULT 'year',
+    target_count INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(user_id, timeframe)
+);
+
+-- Local mirror of a book's Grimmory reading sessions (app.library_check.
+-- get_or_fetch_reading_sessions), so a "finished" entry never needs to re-fetch/re-page its whole
+-- session history on every book/stats page load. book_type is 'EBOOK'|'AUDIOBOOK' - which of the
+-- entry's linked editions this session belongs to, since both share one entry_id (paired
+-- audiobooks push status onto their ebook's entry, never their own). grimmory_session_id is
+-- Grimmory's own session id, used to dedupe on import - never re-inserted once seen, so a
+-- resync can't silently resurrect a tombstoned row. deleted_at is a soft-delete: Grimmory has no
+-- API to edit/delete a session (confirmed empirically - bad sessions have needed direct DB
+-- surgery on Grimmory's own database in the past), so BooKnook can only exclude a bad session
+-- locally, never fix it upstream; NULL means active. Sessions are otherwise immutable once
+-- imported - Grimmory has no edit endpoint either, so existing rows are never updated, only added.
+CREATE TABLE IF NOT EXISTS cached_reading_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_id INTEGER NOT NULL REFERENCES tbr_entries(id) ON DELETE CASCADE,
+    grimmory_session_id INTEGER NOT NULL,
+    book_type TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT,
+    duration_seconds INTEGER,
+    end_progress REAL,
+    progress_delta REAL,
+    deleted_at TEXT,
+    UNIQUE(entry_id, grimmory_session_id, book_type)
+);
+
+-- Marks an entry's cached sessions (per book_type) as complete for the finish recorded in
+-- finished_at - a re-read or edited finish date no longer matches, so it re-fetches once.
+CREATE TABLE IF NOT EXISTS final_session_caches (
+    entry_id INTEGER NOT NULL REFERENCES tbr_entries(id) ON DELETE CASCADE,
+    book_type TEXT NOT NULL,
+    finished_at TEXT,
+    PRIMARY KEY (entry_id, book_type)
+);
+"""
+
+
+def _add_column_if_missing(conn: sqlite3.Connection, alter_sql: str) -> None:
+    try:
+        conn.execute(alter_sql)
+    except sqlite3.OperationalError:
+        pass  # column already exists
+
+
+def _m001_baseline(db_connection: sqlite3.Connection) -> None:
+    db_connection.executescript(BASELINE_SCHEMA_SQL)
+    # Brings any pre-versioning database up to the same shape a fresh one gets.
+    _add_column_if_missing(db_connection, "ALTER TABLE users ADD COLUMN view_preference TEXT NOT NULL DEFAULT 'spine'")
+    _add_column_if_missing(db_connection, "ALTER TABLE books ADD COLUMN published_date TEXT")
+    _add_column_if_missing(db_connection, "ALTER TABLE library_catalog ADD COLUMN published_date TEXT")
+    _add_column_if_missing(db_connection, "ALTER TABLE users ADD COLUMN onboarded INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN finished_at TEXT")
+    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN started_at TEXT")
+    _add_column_if_missing(db_connection, "ALTER TABLE books ADD COLUMN page_count INTEGER")
+    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN rating INTEGER")
+    _add_column_if_missing(db_connection, "ALTER TABLE users ADD COLUMN grimmory_refresh_token TEXT")
+    _add_column_if_missing(db_connection, "ALTER TABLE users ADD COLUMN spice_level INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(db_connection, "ALTER TABLE books ADD COLUMN grimmory_book_id INTEGER")
+    _add_column_if_missing(
+        db_connection, "ALTER TABLE tbr_entries ADD COLUMN started_at_manual INTEGER NOT NULL DEFAULT 0"
+    )
+    _add_column_if_missing(
+        db_connection, "ALTER TABLE users ADD COLUMN calendar_view_preference TEXT NOT NULL DEFAULT 'grid'"
+    )
+    _add_column_if_missing(db_connection, "ALTER TABLE books ADD COLUMN cover_color TEXT")
+    _add_column_if_missing(db_connection, "ALTER TABLE library_catalog ADD COLUMN grimmory_id INTEGER")
+    _add_column_if_missing(db_connection, "ALTER TABLE users ADD COLUMN want_to_read_shelf_id INTEGER")
+    _add_column_if_missing(
+        db_connection, "ALTER TABLE users ADD COLUMN sync_to_device_enabled INTEGER NOT NULL DEFAULT 0"
+    )
+    _add_column_if_missing(db_connection, "ALTER TABLE users ADD COLUMN sync_to_device_shelf_id INTEGER")
+    # KOReader self-service sync removed 2026-07-29. A DB that already dropped these columns
+    # raises "no such column" here, not OperationalError, so that's caught too.
+    for column in ("koreader_username", "koreader_sync_enabled"):
+        try:
+            db_connection.execute(f"ALTER TABLE users DROP COLUMN {column}")
+        except sqlite3.OperationalError:
+            pass  # already dropped, or never existed on a fresh database
+    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN sort_order INTEGER")
+    _add_column_if_missing(db_connection, "ALTER TABLE books ADD COLUMN manual_match_grimmory_id INTEGER")
+    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN audiobook_progress_percent REAL")
+    _add_column_if_missing(db_connection, "ALTER TABLE books ADD COLUMN format TEXT")
+    _add_column_if_missing(db_connection, "ALTER TABLE library_catalog ADD COLUMN format TEXT")
+    _add_column_if_missing(
+        db_connection, "ALTER TABLE tbr_entries ADD COLUMN owns_physical INTEGER NOT NULL DEFAULT 0"
+    )
+    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN physical_page_count INTEGER")
+    _add_column_if_missing(db_connection, "ALTER TABLE tbr_entries ADD COLUMN reading_progress_percent REAL")
+    # Backfill linked_editions from audiobook_pairings; INSERT OR IGNORE keeps dual-written rows.
+    db_connection.execute(
+        """
+        INSERT OR IGNORE INTO linked_editions (edition_grimmory_id, ebook_grimmory_id, format)
+        SELECT audiobook_grimmory_id, ebook_grimmory_id, 'AUDIOBOOK' FROM audiobook_pairings
+        """
+    )
+    # A legacy row that collided with the UNIQUE(ebook_grimmory_id, format) constraint above (an
+    # ebook with two audiobooks already paired to it) got silently dropped from linked_editions -
+    # remove it here too so both tables agree on the one pairing that survived.
+    db_connection.execute(
+        """
+        DELETE FROM audiobook_pairings
+        WHERE audiobook_grimmory_id NOT IN (
+            SELECT edition_grimmory_id FROM linked_editions WHERE format = 'AUDIOBOOK'
+        )
+        """
+    )
+    # One-time backfill for wanted entries that predate sort_order, preserving today's added_at
+    # order. Only touches NULL rows.
+    db_connection.execute(
+        """
+        UPDATE tbr_entries
+        SET sort_order = ranked.rn
+        FROM (
+            SELECT id, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY added_at DESC) - 1 AS rn
+            FROM tbr_entries
+            WHERE status = 'wanted' AND sort_order IS NULL
+        ) AS ranked
+        WHERE tbr_entries.id = ranked.id
+        """
+    )
+
+
+# Append-only: MIGRATIONS[n - 1] upgrades a database from version n - 1 to n.
+MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
+    _m001_baseline,
+]
+LATEST_VERSION = len(MIGRATIONS)
+
+
+def schema_version(conn: sqlite3.Connection) -> int:
+    return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _database_file(conn: sqlite3.Connection) -> Optional[str]:
+    for row in conn.execute("PRAGMA database_list"):
+        if row[1] == "main":
+            return row[2] or None  # empty for :memory:
+    return None
+
+
+def _has_tables(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone() is not None
+
+
+# Function Name: backup_database
+# Description: Copies the live database with SQLite's online backup API (safe while in use).
+# Parameters:
+# - conn (sqlite3.Connection): connection to the database to copy.
+# - label (str): "auto" (pruned to AUTO_BACKUPS_KEPT) or "manual" (never pruned).
+# - backup_dir (Optional[str]): destination folder; defaults to backups/ beside the database.
+# Returns: Path of the backup file, or None for an in-memory database.
+def backup_database(
+    conn: sqlite3.Connection, label: str = "manual", backup_dir: Optional[str] = None
+) -> Optional[str]:
+    db_file = _database_file(conn)
+    if db_file is None:
+        return None
+    backup_dir = backup_dir or os.path.join(os.path.dirname(db_file), "backups")
+    os.makedirs(backup_dir, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(db_file))[0]
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    dest = os.path.join(backup_dir, f"{stem}-{stamp}-v{schema_version(conn)}-{label}.db")
+    target = sqlite3.connect(dest)
+    try:
+        conn.backup(target)
+    finally:
+        target.close()
+    if label == "auto":
+        old = sorted(glob.glob(os.path.join(backup_dir, f"{stem}-*-auto.db")))[:-AUTO_BACKUPS_KEPT]
+        for path in old:
+            os.remove(path)
+    return dest
+
+
+# Function Name: migrate
+# Description: Runs every pending migration in order, backing up an existing database first.
+# Parameters:
+# - conn (sqlite3.Connection): connection to the database to upgrade.
+# Returns: None. Raises RuntimeError if the database is newer than this code.
+def migrate(conn: sqlite3.Connection) -> None:
+    current = schema_version(conn)
+    if current > LATEST_VERSION:
+        raise RuntimeError(
+            f"Database is at schema v{current} but this build only knows v{LATEST_VERSION}; "
+            "deploy a newer build or restore a backup."
+        )
+    if current == LATEST_VERSION:
+        return
+    if _has_tables(conn):
+        backup = backup_database(conn, label="auto")
+        if backup:
+            logger.info("Backed up database to %s before migrating", backup)
+    for version in range(current + 1, LATEST_VERSION + 1):
+        MIGRATIONS[version - 1](conn)
+        conn.execute(f"PRAGMA user_version = {version}")
+        conn.commit()
+        logger.info("Database migrated to schema v%d", version)
+
+
+if __name__ == "__main__":
+    # python -m app.migrations backup  -> manual backup; with no argument, migrate.
+    from app.models import get_connection
+
+    _conn = get_connection()
+    try:
+        if sys.argv[1:] == ["backup"]:
+            print(backup_database(_conn, label="manual"))
+        else:
+            migrate(_conn)
+            print(f"Database at schema v{schema_version(_conn)}")
+    finally:
+        _conn.close()
