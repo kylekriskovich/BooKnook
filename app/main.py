@@ -36,6 +36,7 @@ from app.models import (
     get_book,
     get_connection,
     get_goal,
+    list_goal_years,
     get_grimmory_admin_settings,
     get_library_catalog,
     get_library_settings,
@@ -593,7 +594,15 @@ def _to_entry_out(entry, predicted_month: Optional[str] = None) -> schemas.TBREn
 def _to_goal_out(goal) -> "schemas.GoalOut | None":
     if goal is None:
         return None
-    return schemas.GoalOut(id=goal.id, timeframe=goal.timeframe, target_count=goal.target_count)
+    return schemas.GoalOut(id=goal.id, year=goal.year, target_count=goal.target_count)
+
+
+def _editable_goal_year(year: int, today: str) -> int:
+    # Past years are a read-only archive; next year is allowed so it can be set ahead in December.
+    current = _resolve_client_today(today).year
+    if not current <= year <= current + 1:
+        raise HTTPException(status_code=400, detail=f"Goals can only be set for {current} or {current + 1}")
+    return year
 
 
 def _to_tile_out(tile: dict) -> schemas.StatTileOut:
@@ -790,11 +799,13 @@ def api_reorder_wanted_shelf(
 @app.post("/api/onboarding", response_model=schemas.MeOut)
 def api_onboarding(
     payload: schemas.OnboardingIn,
+    today: str = "",
     user: User = Depends(require_user),
     db_connection: sqlite3.Connection = Depends(get_db),
 ):
     if payload.target_count is not None and payload.target_count > 0:
-        upsert_goal(db_connection, user.id, "year", payload.target_count)
+        year = _editable_goal_year(payload.year or _resolve_client_today(today).year, today)
+        upsert_goal(db_connection, user.id, year, payload.target_count)
     set_onboarded(db_connection, user.id)
     return _to_me_out(get_user(db_connection, user.id))
 
@@ -978,20 +989,26 @@ def _cached_stats_tile_groups(
 @app.get("/api/stats", response_model=schemas.StatsOut)
 def api_stats(
     today: str = "",
+    year: Optional[int] = None,
     user: User = Depends(require_user),
     db_connection: sqlite3.Connection = Depends(get_db),
 ):
-    year = _resolve_client_today(today).year
-    goal = get_goal(db_connection, user.id, "year")
-    finished_this_year = [
+    current_year = _resolve_client_today(today).year
+    year = year or current_year
+    goal = get_goal(db_connection, user.id, year)
+    finished = [
         entry
         for entry in list_tbr_entries_with_books(db_connection, user.id)
-        if entry.status == "finished" and entry.finished_at and entry.finished_at.startswith(str(year))
+        if entry.status == "finished" and entry.finished_at
     ]
+    finished_this_year = [entry for entry in finished if entry.finished_at.startswith(str(year))]
+    years = {current_year, *list_goal_years(db_connection, user.id)}
+    years.update(int(entry.finished_at[:4]) for entry in finished if entry.finished_at[:4].isdigit())
     tile_groups = _cached_stats_tile_groups(db_connection, user, year, finished_this_year)
 
     return schemas.StatsOut(
         year=year,
+        years=sorted(years, reverse=True),
         goal=_to_goal_out(goal),
         finished_count=len(finished_this_year),
         tile_groups=tile_groups,
@@ -1020,10 +1037,10 @@ def api_settings(
     user: User = Depends(require_user),
     db_connection: sqlite3.Connection = Depends(get_db),
 ):
-    goal = get_goal(db_connection, user.id, "year")
+    goal_year = _resolve_client_today(today).year
     return schemas.SettingsOut(
-        goal=_to_goal_out(goal),
-        goal_year=_resolve_client_today(today).year,
+        goal=_to_goal_out(get_goal(db_connection, user.id, goal_year)),
+        goal_year=goal_year,
         grimmory_admin_configured=grimmory_auth.is_configured(db_connection),
         spice_labels=_spice_labels(),
         spice_level=user.spice_level,
@@ -1037,10 +1054,12 @@ def api_settings(
 @app.post("/api/settings/goal", response_model=schemas.GoalOut)
 def api_settings_goal(
     payload: schemas.GoalIn,
+    today: str = "",
     user: User = Depends(require_user),
     db_connection: sqlite3.Connection = Depends(get_db),
 ):
-    return _to_goal_out(upsert_goal(db_connection, user.id, "year", payload.target_count))
+    year = _editable_goal_year(payload.year, today)
+    return _to_goal_out(upsert_goal(db_connection, user.id, year, payload.target_count))
 
 
 @app.post("/api/settings/sync", response_model=schemas.SyncResultOut)

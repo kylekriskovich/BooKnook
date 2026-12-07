@@ -19,7 +19,7 @@ def test_fresh_database_migrates_to_latest_without_backup(tmp_path):
     conn.close()
 
 
-def test_unversioned_database_is_backed_up_then_marked_v1(tmp_path):
+def test_unversioned_database_is_backed_up_then_upgraded(tmp_path):
     conn = models.get_connection(str(tmp_path / "tbr.db"))
     migrations._m001_baseline(conn)  # a pre-versioning database: tables present, user_version 0
     conn.commit()
@@ -27,7 +27,7 @@ def test_unversioned_database_is_backed_up_then_marked_v1(tmp_path):
 
     migrations.migrate(conn)
 
-    assert migrations.schema_version(conn) == 1
+    assert migrations.schema_version(conn) == migrations.LATEST_VERSION
     assert models.get_user(conn, user.id).name == "Alice"
     [backup] = _backups(tmp_path)
     assert backup.endswith("-v0-auto.db")
@@ -72,4 +72,26 @@ def test_in_memory_database_skips_backup():
     migrations.migrate(conn)
 
     assert migrations.backup_database(conn) is None
+    conn.close()
+
+
+def test_goals_migration_keys_existing_goals_by_the_year_they_were_set(tmp_path):
+    conn = models.get_connection(str(tmp_path / "tbr.db"))
+    migrations._m001_baseline(conn)
+    conn.execute("PRAGMA user_version = 1")
+    alice = models.create_user(conn, "Alice")
+    bob = models.create_user(conn, "Bob")
+    conn.execute(
+        "INSERT INTO goals (user_id, timeframe, target_count, created_at) VALUES "
+        "(?, 'year', 50, '2026-08-10 04:47:48'), (?, 'year', 20, '2025-12-30 10:00:00')",
+        (alice.id, bob.id),
+    )
+    conn.commit()
+
+    migrations.migrate(conn)
+
+    assert models.get_goal(conn, alice.id, 2026).target_count == 50
+    assert models.get_goal(conn, bob.id, 2025).target_count == 20
+    models.upsert_goal(conn, alice.id, 2027, 60)
+    assert models.get_goal(conn, alice.id, 2026).target_count == 50  # 2026 kept
     conn.close()

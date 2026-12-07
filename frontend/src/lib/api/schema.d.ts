@@ -888,13 +888,15 @@ export interface components {
         GoalIn: {
             /** Target Count */
             target_count: number;
+            /** Year */
+            year: number;
         };
         /** GoalOut */
         GoalOut: {
             /** Id */
             id: number;
-            /** Timeframe */
-            timeframe: string;
+            /** Year */
+            year: number;
             /** Target Count */
             target_count: number;
         };
@@ -998,6 +1000,8 @@ export interface components {
         OnboardingIn: {
             /** Target Count */
             target_count?: number | null;
+            /** Year */
+            year?: number | null;
         };
         /** PhysicalReadingSessionIn */
         PhysicalReadingSessionIn: {
@@ -1202,6 +1206,8 @@ export interface components {
         StatsOut: {
             /** Year */
             year: number;
+            /** Years */
+            years: number[];
             goal?: components["schemas"]["GoalOut"] | null;
             /** Finished Count */
             finished_count: number;
@@ -1524,7 +1530,9 @@ export interface operations {
     };
     api_onboarding_api_onboarding_post: {
         parameters: {
-            query?: never;
+            query?: {
+                today?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1592,6 +1600,7 @@ export interface operations {
         parameters: {
             query?: {
                 today?: string;
+                year?: number | null;
             };
             header?: never;
             path?: never;
@@ -1684,7 +1693,9 @@ export interface operations {
     };
     api_settings_goal_api_settings_goal_post: {
         parameters: {
-            query?: never;
+            query?: {
+                today?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;

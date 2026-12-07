@@ -407,12 +407,12 @@ def test_api_home_wanted_shelf_omits_predicted_month(client):
 def test_api_onboarding_sets_goal_and_marks_onboarded(client):
     user = _logged_in_client(client)
 
-    response = client.post("/api/onboarding", json={"target_count": 24})
+    response = client.post("/api/onboarding", params={"today": "2026-12-07"}, json={"target_count": 24})
 
     assert response.status_code == 200
     assert response.json()["onboarded"] is True
     conn = models.get_connection()
-    goal = models.get_goal(conn, user.id, "year")
+    goal = models.get_goal(conn, user.id, 2026)
     conn.close()
     assert goal.target_count == 24
 
@@ -1593,10 +1593,10 @@ def test_api_calendar_is_today_follows_client_supplied_today(client, monkeypatch
 def test_api_settings_returns_goal_and_spice_labels(client):
     user = _logged_in_client(client)
     conn = models.get_connection()
-    models.upsert_goal(conn, user.id, "year", 12)
+    models.upsert_goal(conn, user.id, 2026, 12)
     conn.close()
 
-    response = client.get("/api/settings")
+    response = client.get("/api/settings", params={"today": "2026-12-07"})
 
     assert response.status_code == 200
     body = response.json()
@@ -1617,9 +1617,67 @@ def test_api_settings_goal_year_uses_client_today_not_server_utc(client, monkeyp
 
 def test_api_settings_goal_upserts(client):
     _logged_in_client(client)
-    response = client.post("/api/settings/goal", json={"target_count": 30})
+    response = client.post(
+        "/api/settings/goal", params={"today": "2026-12-07"}, json={"target_count": 30, "year": 2026}
+    )
     assert response.status_code == 200
-    assert response.json()["target_count"] == 30
+    assert response.json() == {"id": response.json()["id"], "year": 2026, "target_count": 30}
+
+
+def test_api_settings_goal_keeps_each_year_separate(client):
+    user = _logged_in_client(client)
+    client.post("/api/settings/goal", params={"today": "2026-12-07"}, json={"target_count": 30, "year": 2026})
+    client.post("/api/settings/goal", params={"today": "2027-01-02"}, json={"target_count": 40, "year": 2027})
+
+    conn = models.get_connection()
+    assert models.get_goal(conn, user.id, 2026).target_count == 30
+    assert models.get_goal(conn, user.id, 2027).target_count == 40
+    conn.close()
+
+
+def test_api_settings_goal_can_be_set_for_next_year(client):
+    _logged_in_client(client)
+    response = client.post(
+        "/api/settings/goal", params={"today": "2026-12-07"}, json={"target_count": 25, "year": 2027}
+    )
+    assert response.status_code == 200
+
+
+def test_api_settings_goal_rejects_past_year(client):
+    _logged_in_client(client)
+    response = client.post(
+        "/api/settings/goal", params={"today": "2027-01-02"}, json={"target_count": 30, "year": 2026}
+    )
+    assert response.status_code == 400
+
+
+def test_api_settings_goal_rejects_non_positive_target(client):
+    _logged_in_client(client)
+    response = client.post(
+        "/api/settings/goal", params={"today": "2026-12-07"}, json={"target_count": 0, "year": 2026}
+    )
+    assert response.status_code == 422
+
+
+def test_api_stats_shows_the_requested_years_goal_and_lists_years(client):
+    user = _logged_in_client(client)
+    conn = models.get_connection()
+    models.upsert_goal(conn, user.id, 2026, 30)
+    models.upsert_goal(conn, user.id, 2027, 40)
+    book = models.create_book(conn, "Dune")
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="finished")
+    conn.execute("UPDATE tbr_entries SET finished_at = '2025-06-01' WHERE id = ?", (entry.id,))
+    conn.commit()
+    conn.close()
+
+    current = client.get("/api/stats", params={"today": "2027-01-02"}).json()
+    past = client.get("/api/stats", params={"today": "2027-01-02", "year": 2026}).json()
+    older = client.get("/api/stats", params={"today": "2027-01-02", "year": 2025}).json()
+
+    assert current["year"] == 2027 and current["goal"]["target_count"] == 40
+    assert past["year"] == 2026 and past["goal"]["target_count"] == 30
+    assert older["goal"] is None and older["finished_count"] == 1
+    assert current["years"] == [2027, 2026, 2025]
 
 
 def test_api_settings_sync_uses_stored_session_when_password_blank(client, monkeypatch):

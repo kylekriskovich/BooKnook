@@ -154,7 +154,7 @@ class GrimmoryAdminSettings:
 class Goal:
     id: int
     user_id: int
-    timeframe: str
+    year: int
     target_count: int
     created_at: str
 
@@ -1110,31 +1110,33 @@ def _row_to_goal(row: sqlite3.Row) -> Goal:
     return Goal(
         id=row["id"],
         user_id=row["user_id"],
-        timeframe=row["timeframe"],
+        year=row["year"],
         target_count=row["target_count"],
         created_at=row["created_at"],
     )
 
 
-def get_goal(db_connection: sqlite3.Connection, user_id: int, timeframe: str = "year") -> Optional[Goal]:
+def get_goal(db_connection: sqlite3.Connection, user_id: int, year: int) -> Optional[Goal]:
     row = db_connection.execute(
-        "SELECT * FROM goals WHERE user_id = ? AND timeframe = ?", (user_id, timeframe)
+        "SELECT * FROM goals WHERE user_id = ? AND year = ?", (user_id, year)
     ).fetchone()
     return _row_to_goal(row) if row else None
 
 
-def upsert_goal(
-    db_connection: sqlite3.Connection, user_id: int, timeframe: str, target_count: int
-) -> Goal:
-    """Creates the goal, or updates its target in place — editing never resets progress, since
-    progress is computed live from tbr_entries.finished_at rather than stored on the goal."""
+def list_goal_years(db_connection: sqlite3.Connection, user_id: int) -> list[int]:
+    rows = db_connection.execute("SELECT year FROM goals WHERE user_id = ?", (user_id,)).fetchall()
+    return [row["year"] for row in rows]
+
+
+def upsert_goal(db_connection: sqlite3.Connection, user_id: int, year: int, target_count: int) -> Goal:
+    """Creates the year's goal, or updates its target in place (progress is computed, not stored)."""
     db_connection.execute(
         """
-        INSERT INTO goals (user_id, timeframe, target_count) VALUES (?, ?, ?)
-        ON CONFLICT(user_id, timeframe) DO UPDATE SET target_count = excluded.target_count
+        INSERT INTO goals (user_id, year, target_count) VALUES (?, ?, ?)
+        ON CONFLICT(user_id, year) DO UPDATE SET target_count = excluded.target_count
         """,
-        (user_id, timeframe, target_count),
+        (user_id, year, target_count),
     )
     db_connection.commit()
-    return get_goal(db_connection, user_id, timeframe)
+    return get_goal(db_connection, user_id, year)
 

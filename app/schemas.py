@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class MeOut(BaseModel):
@@ -89,7 +89,7 @@ class HomeOut(BaseModel):
 
 class GoalOut(BaseModel):
     id: int
-    timeframe: str
+    year: int
     target_count: int
 
 
@@ -107,6 +107,8 @@ class StatTileGroupsOut(BaseModel):
 
 class StatsOut(BaseModel):
     year: int
+    # Years with a goal or a finished book, plus the current year; newest first.
+    years: list[int]
     goal: Optional[GoalOut] = None
     finished_count: int
     tile_groups: StatTileGroupsOut
@@ -289,10 +291,12 @@ class LoginIn(BaseModel):
 
 class OnboardingIn(BaseModel):
     target_count: Optional[int] = None
+    year: Optional[int] = None
 
 
 class GoalIn(BaseModel):
-    target_count: int
+    target_count: int = Field(gt=0)
+    year: int
 
 
 class SyncIn(BaseModel):

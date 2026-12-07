@@ -3,6 +3,7 @@
 	import { auth } from '$lib/stores/auth.svelte';
 	import SpiceSection from '$lib/components/SpiceSection.svelte';
 	import ShelfSyncSection from '$lib/components/ShelfSyncSection.svelte';
+	import { localDateString } from '$lib/utils/dates';
 
 	let { data } = $props();
 
@@ -39,7 +40,12 @@
 		if (!target || target < 1) return;
 		savingGoal = true;
 		try {
-			goal = unwrap(await api.POST('/api/settings/goal', { body: { target_count: target } }));
+			goal = unwrap(
+				await api.POST('/api/settings/goal', {
+					params: { query: { today: localDateString(new Date()) } },
+					body: { target_count: target, year: data.settings.goal_year }
+				})
+			);
 		} finally {
 			savingGoal = false;
 		}

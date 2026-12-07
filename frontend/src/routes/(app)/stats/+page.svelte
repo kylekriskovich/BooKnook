@@ -1,7 +1,15 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import StatTileGrid from '$lib/components/StatTileGrid.svelte';
 
 	let { data } = $props();
+
+	// years is newest first, so the first entry is the current year.
+	const isCurrentYear = $derived(data.stats.year === data.stats.years[0]);
+
+	function selectYear(event: Event) {
+		goto(`/stats?year=${(event.currentTarget as HTMLSelectElement).value}`);
+	}
 </script>
 
 <svelte:head>
@@ -10,6 +18,15 @@
 
 <div class="list-header">
 	<span class="list-title">Stats</span>
+	{#if data.stats.years.length > 1}
+		<select class="year-select" aria-label="Year" value={data.stats.year} onchange={selectYear}>
+			{#each data.stats.years as year (year)}
+				<option value={year}>{year}</option>
+			{/each}
+		</select>
+	{:else}
+		<span class="year-label">{data.stats.year}</span>
+	{/if}
 </div>
 
 {#if data.stats.goal}
@@ -22,8 +39,10 @@
 			</div>
 		</div>
 	</div>
-{:else}
+{:else if isCurrentYear}
 	<p class="empty-state">You can set a reading goal in settings.</p>
+{:else}
+	<p class="empty-state">No reading goal was set for {data.stats.year}. Finished {data.stats.finished_count} {data.stats.finished_count === 1 ? 'book' : 'books'}.</p>
 {/if}
 
 {#if data.stats.tile_groups.overview.length || data.stats.tile_groups.averages.length || data.stats.tile_groups.highlights.length}

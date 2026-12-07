@@ -332,9 +332,31 @@ def _m001_baseline(db_connection: sqlite3.Connection) -> None:
     )
 
 
+def _m002_goals_per_year(db_connection: sqlite3.Connection) -> None:
+    # One goal per (user, year) so past years are kept; existing goals belong to the year they were set.
+    db_connection.executescript(
+        """
+        CREATE TABLE goals_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id),
+            year INTEGER NOT NULL,
+            target_count INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(user_id, year)
+        );
+        INSERT INTO goals_new (id, user_id, year, target_count, created_at)
+            SELECT id, user_id, CAST(strftime('%Y', created_at) AS INTEGER), target_count, created_at
+            FROM goals WHERE timeframe = 'year';
+        DROP TABLE goals;
+        ALTER TABLE goals_new RENAME TO goals;
+        """
+    )
+
+
 # Append-only: MIGRATIONS[n - 1] upgrades a database from version n - 1 to n.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_baseline,
+    _m002_goals_per_year,
 ]
 LATEST_VERSION = len(MIGRATIONS)
 
