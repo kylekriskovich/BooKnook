@@ -75,7 +75,13 @@
 		<strong>{row.title}</strong>
 		{#if row.author}<span class="author">{row.author}</span>{/if}
 		{#if row.wanted_by.length && mode === 'needed'}
-			<span class="wanted-by">Wanted by: {row.wanted_by.join(', ')}</span>
+			<span class="wanted-by">
+				Wanted by: {row.wanted_by.join(', ')}{#if row.needed_by}
+					· needed by {new Date(`${row.needed_by}T00:00:00`).toLocaleDateString('en-US', {
+						month: 'short',
+						year: 'numeric'
+					})}{/if}
+			</span>
 		{/if}
 		{#if mode === 'audiobook' && row.paired_ebook_title}
 			<span class="wanted-by">Paired with: {row.paired_ebook_title}</span>

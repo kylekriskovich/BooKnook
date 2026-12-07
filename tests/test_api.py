@@ -2725,3 +2725,38 @@ def test_api_stats_time_periods_formats_and_goal_progress(client):
     assert {f["key"]: round(f["value"]) for f in body["formats"]} == {"ebook": 30, "audiobook": 10, "physical": 20}
     assert body["months"][-1]["label"] == "Dec" and round(body["months"][-1]["pages"]) == 60
     assert [w["label"] for w in body["weekdays"]][0] == "Mon"
+
+
+def test_api_wanted_shelf_gives_each_book_a_predicted_finish(client):
+    user = _logged_in_client(client)
+    conn = models.get_connection()
+    done = models.add_tbr_entry(conn, user.id, models.create_book(conn, title="Done").id, status="finished")
+    _set_pace(conn, done.id, 10, date(2026, 12, 20))
+    for title in ("Short", "Long"):
+        book = models.create_book(conn, title=title)
+        models.set_book_page_count(conn, book.id, 50 if title == "Short" else 300)
+        models.add_tbr_entry(conn, user.id, book.id)
+    conn.close()
+
+    entries = client.get("/api/shelf/wanted", params={"today": "2026-12-20"}).json()["entries"]
+
+    assert [(e["book"]["title"], e["predicted_finish"]) for e in entries] == [
+        ("Short", "2026-12-25"), ("Long", "2027-01-24")]
+
+
+def test_api_admin_sorts_books_to_acquire_by_soonest_needed(client, as_admin):
+    conn = models.get_connection()
+    reader = models.get_or_create_user(conn, "Reader")
+    done = models.add_tbr_entry(conn, reader.id, models.create_book(conn, title="Done").id, status="finished")
+    _set_pace(conn, done.id, 10, date(2026, 12, 20))
+    for title in ("Zebra", "Apple"):  # queue order: Zebra first
+        book = models.create_book(conn, title=title)
+        models.set_book_page_count(conn, book.id, 100)
+        models.add_tbr_entry(conn, reader.id, book.id)
+    models.add_tbr_entry(conn, as_admin.id, models.create_book(conn, title="Nobody's pace").id)
+    conn.close()
+
+    rows = client.get("/api/admin", params={"today": "2026-12-20"}).json()["needed_entries"]
+
+    assert [(r["title"], r["needed_by"]) for r in rows] == [
+        ("Zebra", "2026-12-20"), ("Apple", "2026-12-30"), ("Done", None), ("Nobody's pace", None)]

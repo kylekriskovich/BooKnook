@@ -50,6 +50,7 @@ class TBREntryOut(BaseModel):
     owns_physical: bool = False
     physical_page_count: Optional[int] = None
     predicted_month: Optional[str] = None
+    predicted_finish: Optional[date] = None  # wanted queue only; drives the year-end line
 
 
 class PhysicalReadingSessionOut(BaseModel):
@@ -330,6 +331,8 @@ class AdminEntryOut(BaseModel):
     author: Optional[str] = None
     cover_url: Optional[str] = None
     wanted_by: list[str]
+    # needed_entries only: the earliest predicted start among the readers who want it.
+    needed_by: Optional[date] = None
     # Grimmory's own catalog id - unset for needed_entries (no match yet).
     grimmory_id: Optional[int] = None
     manually_matched: bool = False

@@ -23,28 +23,11 @@
 		</div>
 		<div class="progress-bar-label">
 			<span>{progressPercent.toFixed(1)}%</span>
-			{#if estimatedPage}
+			{#if physicalPage}
+				<span>Your copy: page {physicalPage} of {physicalPageCount}</span>
+			{:else if estimatedPage}
 				<span>~page {estimatedPage} of {pageCount}</span>
 			{/if}
 		</div>
-		{#if physicalPage}
-			<div class="find-your-spot">
-				Your copy: <strong>page {physicalPage}</strong> of {physicalPageCount}
-			</div>
-		{/if}
 	</div>
 {/if}
-
-<style>
-	.find-your-spot {
-		margin-top: 0.6rem;
-		padding: 0.6rem 0.8rem;
-		border-radius: 10px;
-		background: var(--accent-bg);
-		color: var(--text-muted);
-		font-size: 0.9rem;
-	}
-	.find-your-spot strong {
-		color: var(--text);
-	}
-</style>

@@ -349,6 +349,38 @@ main {
   color: var(--accent);
 }
 
+/* TBR year-end line: after the last queued book predicted to finish this year. */
+.year-end-marker {
+  margin-top: 6px;
+  padding-top: 4px;
+  border-top: 2px dashed var(--text-dim);
+  font: 700 10px/1 var(--mono);
+  color: var(--text-dim);
+  text-transform: uppercase;
+}
+
+.year-end-spine {
+  position: relative;
+  margin-right: 10px;
+}
+
+.year-end-spine::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -7px;
+  border-right: 2px dashed var(--text-dim);
+}
+
+.year-end-spine-label {
+  position: absolute;
+  top: -14px;
+  right: -20px;
+  font: 700 10px/1 var(--mono);
+  color: var(--text-dim);
+}
+
 .iconbtn {
   flex: none;
   width: 38px;

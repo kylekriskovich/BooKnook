@@ -4,12 +4,13 @@ Only TBR_ADMIN_USERNAME may call these (require_admin on the whole router)."""
 import asyncio
 import contextlib
 import sqlite3
+from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
-from app import library_check, schemas
-from app.deps import get_db, require_admin
+from app import library_check, schemas, stat_tiles
+from app.deps import client_today, get_db, require_admin
 from app.models import (
     get_audiobook_pairings,
     pair_audiobook,
@@ -22,11 +23,13 @@ from app.models import (
     get_service_account,
     get_sync_interval_minutes,
     list_aggregate_tbr,
+    list_tbr_entries_with_books,
+    list_users,
     set_hardcover_api_key,
     set_service_account,
     set_sync_interval_minutes,
 )
-from app.routes.common import library_search_results
+from app.routes.common import library_search_results, user_pace
 from app.sources.grimmory.client import GrimmoryError
 
 router = APIRouter(dependencies=[Depends(require_admin)])
@@ -64,8 +67,31 @@ def _keep_if_blank(new: str, existing: Optional[str]) -> Optional[str]:
     return new or existing
 
 
+def _needed_by(db_connection, today: date) -> dict[int, date]:
+    """Book id -> the earliest predicted start among the readers whose queue holds it."""
+    soonest: dict[int, date] = {}
+    for user in list_users(db_connection):
+        entries = list_tbr_entries_with_books(db_connection, user.id)
+        pace = user_pace(db_connection, user, today)
+        if pace is None or not any(e.status == "wanted" for e in entries):
+            continue
+        progress = {e.id: e.reading_progress_percent for e in entries
+                    if e.status == "reading" and e.reading_progress_percent is not None}
+        by_entry = {e.id: e.book.id for e in entries}
+        for entry_id, (start, _) in stat_tiles.predicted_queue(entries, today, pace.pages_per_day, progress).items():
+            book_id = by_entry[entry_id]
+            soonest[book_id] = min(start, soonest.get(book_id, start))
+    return soonest
+
+
+def _soonest_first(rows: list[dict], needed_by: dict[int, date]) -> list[dict]:
+    for row in rows:
+        row["needed_by"] = needed_by.get(row["id"])
+    return sorted(rows, key=lambda r: (r["needed_by"] is None, r["needed_by"] or date.max, r["title"].casefold()))
+
+
 @router.get("/api/admin", response_model=schemas.AdminOut)
-def api_admin(db_connection: sqlite3.Connection = Depends(get_db)):
+def api_admin(today: date = Depends(client_today), db_connection: sqlite3.Connection = Depends(get_db)):
     library_check_enabled = library_check.is_configured(db_connection)
     aggregate_entries = list_aggregate_tbr(db_connection)
     sync_state = None
@@ -121,6 +147,7 @@ def api_admin(db_connection: sqlite3.Connection = Depends(get_db)):
         title_by_grimmory_id = {c.grimmory_id: c.title for c in catalog if c.grimmory_id is not None}
         for row in audiobook_entries:
             row["paired_ebook_title"] = title_by_grimmory_id.get(pairings.get(row["grimmory_id"]))
+    needed_entries = _soonest_first(needed_entries, _needed_by(db_connection, today))
     return schemas.AdminOut(
         needed_entries=[schemas.AdminEntryOut(**row) for row in needed_entries],
         owned_entries=[schemas.AdminEntryOut(**row) for row in owned_entries],

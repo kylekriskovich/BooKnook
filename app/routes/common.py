@@ -88,7 +88,7 @@ def to_pace_out(result: Optional[pace_domain.Pace]) -> Optional[schemas.PaceOut]
     return schemas.PaceOut(pages_per_day=round(result.pages_per_day, 1), window=result.window, label=result.label)
 
 
-def to_entry_out(entry, predicted_month: Optional[str] = None) -> schemas.TBREntryOut:
+def to_entry_out(entry, predicted_finish: Optional[date] = None) -> schemas.TBREntryOut:
     return schemas.TBREntryOut(
         id=entry.id,
         status=entry.status,
@@ -102,7 +102,8 @@ def to_entry_out(entry, predicted_month: Optional[str] = None) -> schemas.TBREnt
         rating=entry.rating,
         owns_physical=entry.owns_physical,
         physical_page_count=entry.physical_page_count,
-        predicted_month=predicted_month,
+        predicted_month=f"{predicted_finish.year:04d}-{predicted_finish.month:02d}" if predicted_finish else None,
+        predicted_finish=predicted_finish,
     )
 
 

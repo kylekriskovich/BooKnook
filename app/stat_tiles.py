@@ -306,16 +306,16 @@ def _reading_head_start_days(
     return head_start
 
 
-def predicted_wanted_queue_months(
+def predicted_queue(
     entries: list,
     today: date,
     pace: float,
     progress_by_entry_id: Optional[dict[int, float]] = None,
     zone: Optional[ZoneInfo] = None,
-) -> dict[int, str]:
-    """Predicted "YYYY-MM" each "wanted" entry will be started, walked in queue order at `pace`
-    pages per day (app/domain/pace.py) after the books already being read. A book missing
-    page_count counts as the average of the other queued books."""
+) -> dict[int, tuple[date, date]]:
+    """Predicted (start, finish) of each "wanted" entry, walked in queue order at `pace` pages per
+    day (app/domain/pace.py) after the books already being read. A book missing page_count counts
+    as the average of the other queued books."""
     if not pace:
         return {}
     wanted = sorted((e for e in entries if e.status == "wanted"), key=lambda e: e.sort_order)
@@ -323,13 +323,23 @@ def predicted_wanted_queue_months(
     if not known_page_counts:
         return {}
     avg_page_count = round(sum(known_page_counts) / len(known_page_counts))
-    months: dict[int, str] = {}
+    slots: dict[int, tuple[date, date]] = {}
     cumulative_days = _reading_head_start_days(entries, pace, today, progress_by_entry_id, zone)
     for entry in wanted:
+        start = today + timedelta(days=round(cumulative_days))
         cumulative_days += (entry.book.page_count or avg_page_count) / pace
-        reached = today + timedelta(days=round(cumulative_days))
-        months[entry.id] = f"{reached.year:04d}-{reached.month:02d}"
-    return months
+        slots[entry.id] = (start, today + timedelta(days=round(cumulative_days)))
+    return slots
+
+
+def predicted_wanted_queue_months(entries: list, today: date, pace: float,
+                                  progress_by_entry_id: Optional[dict[int, float]] = None,
+                                  zone: Optional[ZoneInfo] = None) -> dict[int, str]:
+    """Each queued entry's month marker: "YYYY-MM" when the queue has read past it."""
+    return {
+        entry_id: f"{finish.year:04d}-{finish.month:02d}"
+        for entry_id, (_, finish) in predicted_queue(entries, today, pace, progress_by_entry_id, zone).items()
+    }
 
 
 def finish_time_tiles_for_collection(entries: list, zone: Optional[ZoneInfo] = None) -> list[dict]:

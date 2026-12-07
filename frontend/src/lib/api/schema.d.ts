@@ -703,6 +703,8 @@ export interface components {
             cover_url?: string | null;
             /** Wanted By */
             wanted_by: string[];
+            /** Needed By */
+            needed_by?: string | null;
             /** Grimmory Id */
             grimmory_id?: number | null;
             /**
@@ -1449,6 +1451,8 @@ export interface components {
             physical_page_count?: number | null;
             /** Predicted Month */
             predicted_month?: string | null;
+            /** Predicted Finish */
+            predicted_finish?: string | null;
         };
         /** TBRPhysicalIn */
         TBRPhysicalIn: {
@@ -1660,7 +1664,9 @@ export interface operations {
     };
     api_admin_api_admin_get: {
         parameters: {
-            query?: never;
+            query?: {
+                today?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1674,6 +1680,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

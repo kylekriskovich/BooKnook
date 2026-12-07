@@ -111,7 +111,7 @@ def _shelf_out(db_connection, user: User, status: str, today: date) -> schemas.S
     all_entries = _tbr_entries_for_user(db_connection, user.id)
     entries = _entries_for_shelf(all_entries, status, today.year)
     # Only the wanted queue gets month markers.
-    predicted_months = {}
+    predicted = {}
     pace = user_pace(db_connection, user, today) if status == "wanted" else None
     if pace is not None:
         progress_by_entry_id = {
@@ -119,13 +119,11 @@ def _shelf_out(db_connection, user: User, status: str, today: date) -> schemas.S
             for e in all_entries
             if e.status == "reading" and e.reading_progress_percent is not None
         }
-        predicted_months = stat_tiles.predicted_wanted_queue_months(
-            all_entries, today, pace.pages_per_day, progress_by_entry_id
-        )
+        predicted = stat_tiles.predicted_queue(all_entries, today, pace.pages_per_day, progress_by_entry_id)
     return schemas.ShelfOut(
         status=status,
         label=_shelf_label(status, today.year),
-        entries=[to_entry_out(e, predicted_months.get(e.id)) for e in entries],
+        entries=[to_entry_out(e, predicted.get(e.id, (None, None))[1]) for e in entries],
     )
 
 
