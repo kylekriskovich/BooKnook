@@ -33,7 +33,9 @@ from app.models import (
     covers_dir,
     create_book,
     find_book_id_claiming_grimmory_id,
+    find_book_id_for_grimmory_id,
     get_audiobook_pairings,
+    get_book,
     get_connection,
     get_service_account,
     get_sync_interval_minutes,
@@ -162,14 +164,24 @@ def _book_to_catalog_entry(book: dict) -> LibraryCatalogEntry:
 # - db_connection: Database connection.
 # - catalog_entry (LibraryCatalogEntry): Source catalog entry (title must be non-empty).
 # Returns: The newly created book (Book)
-def _create_book_from_catalog_entry(db_connection, catalog_entry: LibraryCatalogEntry) -> Book:
-    return create_book(
+def get_or_create_book_for_catalog_entry(db_connection, catalog_entry: LibraryCatalogEntry) -> Book:
+    """The local book already holding this Grimmory book, else a new one (issue #22: never a
+    second copy of the same Grimmory book)."""
+    if catalog_entry.grimmory_id is not None:
+        existing_id = find_book_id_for_grimmory_id(db_connection, catalog_entry.grimmory_id)
+        if existing_id is not None:
+            return get_book(db_connection, existing_id)
+    book = create_book(
         db_connection,
         title=catalog_entry.title,
         author=", ".join(catalog_entry.authors) or None,
         isbn=catalog_entry.isbn13 or catalog_entry.isbn10,
         published_date=catalog_entry.published_date,
     )
+    if catalog_entry.grimmory_id is not None and book.grimmory_book_id is None:
+        set_book_grimmory_id(db_connection, book.id, catalog_entry.grimmory_id)
+        book = get_book(db_connection, book.id)
+    return book
 
 # Function Name: fetch_catalog
 # Description: Logs into Grimmory and fetches the full book catalog.
@@ -229,7 +241,7 @@ def find_catalog_match(
 ) -> Optional[LibraryCatalogEntry]:
     # Audiobooks share metadata with their ebook counterpart, so exclude them here to avoid
     # auto-matching a book as owned via an edition that isn't actually readable. Explicit admin
-    # pairings (app.models.audiobook_pairings) bypass this via resolve_catalog_match instead.
+    # pairings (audiobook editions) bypass this via resolve_catalog_match instead.
     catalog = [entry for entry in catalog if entry.format != "AUDIOBOOK"]
     if isbn:
         normalized = _normalize_isbn(isbn)
@@ -420,7 +432,7 @@ def _apply_status(
     return False
 
 # Function Name: _paired_audiobook_grimmory_id
-# Description: Looks up an ebook's paired audiobook edition, if any (app.models.linked_editions).
+# Description: Looks up an ebook's paired audiobook edition, if any (its audiobook edition).
 # Parameters:
 # - db_connection: Database connection.
 # - ebook_grimmory_id (int): The ebook's own Grimmory book id.
@@ -432,7 +444,7 @@ def _paired_audiobook_grimmory_id(db_connection, ebook_grimmory_id: int) -> Opti
 
 # Function Name: _push_paired_edition_finished
 # Description: Best-effort write-back for the "one book, two Grimmory records" split caused by
-#   Grimmory's own broken audiobook/ebook pairing (app.models.audiobook_pairings) - the moment
+#   Grimmory's own broken audiobook/ebook pairing (models.pair_audiobook) - the moment
 #   either edition finishes, pushes the OTHER to 100% progress on Grimmory too (which Grimmory
 #   itself turns into readStatus=READ + dateFinished - see api.update_book_progress_percent),
 #   so they converge together instead of one silently lagging behind. Also imports the pushed
@@ -703,7 +715,7 @@ def sync_user_reading_status(
         catalog_entry = catalog[i]
         if not catalog_entry.title:
             continue
-        new_book = _create_book_from_catalog_entry(db_connection, catalog_entry)
+        new_book = get_or_create_book_for_catalog_entry(db_connection, catalog_entry)
 
         new_entry = add_tbr_entry(db_connection, user_id, new_book.id)
         just_finished = _apply_status(
@@ -718,7 +730,7 @@ def sync_user_reading_status(
         _sync_book_metadata(db_connection, new_book.id, new_entry.id, book)
         _maybe_download_cover(db_connection, base_url, access_token, new_book.id, book.get("id"))
 
-    # Pass 2b: paired audiobooks (app.models.audiobook_pairings) push status onto their paired
+    # Pass 2b: paired audiobooks (models.get_audiobook_pairings) push status onto their paired
     # ebook's entry, never as their own trackable book. Runs after Pass 1/2 so the ebook's status
     # wins ties; _apply_status never downgrades, so audiobooks only ever advance the entry.
     pairings = get_audiobook_pairings(db_connection)
@@ -754,7 +766,7 @@ def sync_user_reading_status(
             catalog_entry = catalog[ebook_idx]
             if not catalog_entry.title:
                 continue
-            new_book = _create_book_from_catalog_entry(db_connection, catalog_entry)
+            new_book = get_or_create_book_for_catalog_entry(db_connection, catalog_entry)
             new_entry = add_tbr_entry(db_connection, user_id, new_book.id)
             just_finished = _apply_status(
                 db_connection, new_entry.id, new_entry.status, new_entry.started_at, target, audiobook_book
@@ -791,7 +803,7 @@ def sync_user_reading_status(
         catalog_entry = _book_to_catalog_entry(book)
         if not catalog_entry.title:
             continue
-        new_book = _create_book_from_catalog_entry(db_connection, catalog_entry)
+        new_book = get_or_create_book_for_catalog_entry(db_connection, catalog_entry)
         new_entry = add_tbr_entry(db_connection, user_id, new_book.id, status="wanted")
         _sync_book_metadata(db_connection, new_book.id, new_entry.id, book)
         _maybe_download_cover(db_connection, base_url, access_token, new_book.id, grimmory_id)

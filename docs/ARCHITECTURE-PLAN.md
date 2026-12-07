@@ -191,7 +191,8 @@ users (id, name UNIQUE, view_preference, calendar_view_preference, onboarded,
 
 books (id, title, author, isbn UNIQUE, cover_url, cover_color, published_date, page_count)
 
--- NEW: replaces books.grimmory_book_id/manual_match_grimmory_id/format,
+-- NEW (done: migration 5, which also merged duplicate books sharing a Grimmory id):
+-- replaces books.grimmory_book_id/manual_match_grimmory_id/format,
 -- linked_editions and audiobook_pairings
 editions (id, book_id → books, kind CHECK (kind IN ('ebook','audiobook')),
           source TEXT NOT NULL DEFAULT 'grimmory', source_id,   -- was grimmory_id

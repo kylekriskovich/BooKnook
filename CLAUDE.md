@@ -146,10 +146,20 @@ whose username equals `TBR_ADMIN_USERNAME` (401 without a session, 403 otherwise
 unset nobody is admin). Tests sign in as the admin with the `as_admin` fixture in
 `tests/test_api.py`. A reverse-proxy rule on `/admin` is still fine as a second layer.
 
+### Books and editions
+
+A `books` row is BooKnook's book; its Grimmory copies are `editions` rows (`kind` ebook/audiobook,
+`source_id` = Grimmory book id, `manual` when an admin matched or paired it). Each Grimmory book
+belongs to at most one local book (`UNIQUE (source, source_id)`), so create books from Grimmory with
+`library_check.get_or_create_book_for_catalog_entry`, never `create_book` directly — that's what
+stopped the duplicate copies of issue #22. `Book.grimmory_book_id`/`format` come from the book's main
+(ebook) edition; an audiobook pairing is that book's audiobook edition (`models.pair_audiobook`).
+All sessions live in `reading_sessions`, told apart by `source` (ebook/audiobook/physical).
+
 ### Data provenance convention
 
 Several `books`/`tbr_entries` columns are always overwritten from Grimmory on sync and never
-user-editable (`page_count`, `rating`, `grimmory_book_id`, `finished_at` when Grimmory has its own
+user-editable (`page_count`, `rating`, a book's editions, `finished_at` when Grimmory has its own
 `dateFinished`), while others are local-only and can diverge (`started_at` unless
 `started_at_manual` is set). When touching sync logic or the dates form, check the column comment in
 `migrations.py`'s `BASELINE_SCHEMA_SQL` (and any later migration touching it) first — it documents

@@ -1,5 +1,6 @@
 import pytest
 
+from app import models
 from app.sources.grimmory import auth as grimmory_auth
 
 
@@ -42,3 +43,12 @@ def fake_grimmory(monkeypatch):
         httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(handle), **kwargs)
     )
     return types.SimpleNamespace(route=route, requests=sent)
+
+
+def pair_audiobook(conn, audiobook_grimmory_id: int, ebook_grimmory_id: int, title: str = "Dune") -> None:
+    """Admin pairing in tests: hangs the audiobook off the book holding the ebook, creating one."""
+    book_id = models.find_book_id_for_grimmory_id(conn, ebook_grimmory_id)
+    if book_id is None:
+        book_id = models.create_book(conn, title=title).id
+        models.set_book_grimmory_id(conn, book_id, ebook_grimmory_id)
+    models.pair_audiobook(conn, audiobook_grimmory_id, book_id)

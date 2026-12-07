@@ -84,7 +84,7 @@ def latest_progress(sessions: list[dict]) -> Optional[float]:
 
 def unified_latest_progress(candidates: list[Optional[float]]) -> Optional[float]:
     """Highest of several linked editions' own latest tracked progress - "how far into this book
-    am I, across any medium" (DESIGN-multi-edition-refactor.md Decision 5). A high-water mark
+    am I, across any medium". A high-water mark
     rather than "whichever edition was used most recently", so resuming a medium that hasn't
     caught up yet doesn't read as regression. None if none of the candidates have a value."""
     known = [c for c in candidates if c is not None]

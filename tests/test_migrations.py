@@ -178,3 +178,56 @@ def test_sessions_migration_merges_both_tables_and_keeps_hidden_rows(tmp_path):
     assert rows[1][0] == 7  # physical ids survive; the session log exposes them
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert not tables & {"cached_reading_sessions", "physical_reading_sessions"}
+
+
+def _database_at_version_4(tmp_path):
+    conn = _database_at_version_2(tmp_path)
+    migrations._m003_settings_and_one_service_account(conn)
+    migrations._m004_one_reading_sessions_table(conn)
+    conn.execute("PRAGMA user_version = 4")
+    return conn
+
+
+def test_editions_migration_merges_duplicate_books_and_keeps_every_pairing(tmp_path):
+    conn = _database_at_version_4(tmp_path)
+    conn.executemany("INSERT INTO users (id, name) VALUES (?, ?)", [(1, "Alice"), (2, "Bob")])
+    conn.executemany(
+        "INSERT INTO books (id, title, isbn, grimmory_book_id, format, cover_url) VALUES (?, ?, ?, ?, ?, ?)",
+        [(1, "Dune", None, 10, "EPUB", None),            # orphan copy
+         (2, "Dune", "9780441172719", 10, "EPUB", "/covers/2.jpg"),
+         (3, "Dune", None, 10, "EPUB", None)],           # another reader's copy
+    )
+    conn.executemany(
+        "INSERT INTO tbr_entries (id, user_id, book_id, status) VALUES (?, ?, ?, 'reading')", [(1, 1, 2), (2, 2, 3)]
+    )
+    conn.execute(
+        "INSERT INTO library_catalog (title, authors, grimmory_id, format) VALUES ('Mistborn', '[\"Brandon Sanderson\"]', 20, 'EPUB')"
+    )
+    conn.executemany("INSERT INTO audiobook_pairings VALUES (?, ?)", [(11, 10), (21, 20)])
+    conn.executemany("INSERT INTO linked_editions VALUES (?, ?, 'AUDIOBOOK')", [(11, 10), (21, 20)])
+
+    migrations._m005_editions(conn)
+
+    assert [tuple(r) for r in conn.execute("SELECT id, book_id FROM tbr_entries ORDER BY id")] == [(1, 2), (2, 2)]
+    books = {r["id"]: r for r in conn.execute("SELECT * FROM books")}
+    assert set(books) == {2, 4}  # the Dune copies merged; Mistborn made for its pairing
+    assert books[4]["author"] == "Brandon Sanderson"
+    assert "grimmory_book_id" not in books[2].keys()
+    assert models.get_audiobook_pairings(conn) == {11: 10, 21: 20}
+    assert models.get_book(conn, 2).grimmory_book_id == 10
+
+
+def test_editions_migration_moves_sessions_when_one_reader_had_both_copies(tmp_path):
+    conn = _database_at_version_4(tmp_path)
+    conn.execute("INSERT INTO users (id, name) VALUES (1, 'Alice')")
+    conn.executemany("INSERT INTO books (id, title, grimmory_book_id) VALUES (?, 'Dune', 10)", [(1,), (2,)])
+    conn.executemany("INSERT INTO tbr_entries (id, user_id, book_id) VALUES (?, 1, ?)", [(1, 1), (2, 2)])
+    conn.execute(
+        "INSERT INTO reading_sessions (entry_id, source, start_time, start_page, end_page)"
+        " VALUES (2, 'physical', '2026-01-01T10:00:00Z', 0, 20)"
+    )
+
+    migrations._m005_editions(conn)
+
+    assert [tuple(r) for r in conn.execute("SELECT id, book_id FROM tbr_entries")] == [(1, 1)]
+    assert [r[0] for r in conn.execute("SELECT entry_id FROM reading_sessions")] == [1]

@@ -3,6 +3,7 @@ import datetime as dt
 import httpx
 import pytest
 
+from tests.conftest import pair_audiobook
 from app import migrations
 from app.sources.grimmory.client import GrimmoryError
 from app import library_check, models
@@ -313,7 +314,7 @@ def test_fetch_catalog_manual_pin_wins_over_conflicting_fuzzy_match(
     # This book's title/author would fuzzy-match Grimmory book 42 below (exact title match, first
     # in the catalog), but it's pinned to book 99 instead - the pin must win.
     book = models.create_book(conn, title="Dune", author="Frank Herbert")
-    models.set_book_manual_match_grimmory_id(conn, book.id, 99)
+    models.set_book_grimmory_id(conn, book.id, 99, manual=True)
     books_payload = [
         {"id": 42, "metadata": {"title": "Dune", "authors": ["Frank Herbert"]}},
         {"id": 99, "metadata": {"title": "Dune: Deluxe Edition", "authors": ["Frank Herbert"]}},
@@ -418,7 +419,7 @@ def test_find_owning_book_id_detects_manual_pin_conflict(conn):
     # Compares against each book's own persisted claim, not a freshly-loaded catalog list, so no
     # library_catalog seeding is needed here (see find_owning_book_id's docstring).
     owner = models.create_book(conn, title="Some Other Title")
-    models.set_book_manual_match_grimmory_id(conn, owner.id, 42)
+    models.set_book_grimmory_id(conn, owner.id, 42, manual=True)
 
     assert library_check.find_owning_book_id(conn, 42) == owner.id
 
@@ -435,7 +436,7 @@ def test_find_owning_book_id_manual_pin_takes_precedence_over_grimmory_book_id(c
     # newer manual pin to a different target - the manual pin is the one that should count.
     owner = models.create_book(conn, title="Some Book")
     models.set_book_grimmory_id(conn, owner.id, 7)
-    models.set_book_manual_match_grimmory_id(conn, owner.id, 42)
+    models.set_book_grimmory_id(conn, owner.id, 42, manual=True)
 
     assert library_check.find_owning_book_id(conn, 42) == owner.id
     assert library_check.find_owning_book_id(conn, 7) is None
@@ -443,7 +444,7 @@ def test_find_owning_book_id_manual_pin_takes_precedence_over_grimmory_book_id(c
 
 def test_find_owning_book_id_excludes_given_book(conn):
     owner = models.create_book(conn, title="Some Other Title")
-    models.set_book_manual_match_grimmory_id(conn, owner.id, 42)
+    models.set_book_grimmory_id(conn, owner.id, 42, manual=True)
 
     assert library_check.find_owning_book_id(conn, 42, exclude_book_id=owner.id) is None
 
@@ -694,10 +695,12 @@ def test_sync_captures_audiobook_progress_percent(conn, monkeypatch):
 
 
 def test_sync_captures_book_format_from_primary_file(conn, monkeypatch):
+    monkeypatch.setattr(library_check, "_maybe_download_cover", lambda *a, **k: None)
     user = models.get_or_create_user(conn, "alice")
     book = models.create_book(conn, title="Dune", author="Frank Herbert", isbn="9780441172719")
     models.add_tbr_entry(conn, user.id, book.id)
     grimmory_book = _grimmory_book(read_status="READING")
+    grimmory_book["id"] = 1
     grimmory_book["primaryFile"] = {"bookType": "EPUB"}
     _fake_books_client([grimmory_book], monkeypatch)
 
@@ -725,6 +728,7 @@ def test_sync_removes_already_tracked_audiobook_entry(conn, monkeypatch):
     # rather than left stale.
     user = models.get_or_create_user(conn, "alice")
     book = models.create_book(conn, title="Dune", author="Frank Herbert", isbn="9780441172719")
+    models.set_book_grimmory_id(conn, book.id, 7)
     models.set_book_format(conn, book.id, "AUDIOBOOK")
     models.add_tbr_entry(conn, user.id, book.id)
     _fake_books_client([], monkeypatch)
@@ -775,7 +779,7 @@ def test_sync_paired_audiobook_creates_ebook_entry_when_none_exists(conn, monkey
     audiobook = _grimmory_book(title="Dune (Audiobook)", read_status="READING")
     audiobook["id"] = 2
     audiobook["primaryFile"] = {"bookType": "AUDIOBOOK"}
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=1)
+    pair_audiobook(conn, 2, 1)
     _fake_books_client([ebook, audiobook], monkeypatch)
 
     library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
@@ -796,7 +800,7 @@ def test_sync_paired_audiobook_captures_its_own_progress_percent_on_new_entry(co
     audiobook["id"] = 2
     audiobook["primaryFile"] = {"bookType": "AUDIOBOOK"}
     audiobook["audiobookProgress"] = {"percentage": 42.5}
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=1)
+    pair_audiobook(conn, 2, 1)
     _fake_books_client([ebook, audiobook], monkeypatch)
 
     library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
@@ -819,7 +823,7 @@ def test_sync_paired_audiobook_updates_progress_percent_on_existing_entry(conn, 
     audiobook["id"] = 2
     audiobook["primaryFile"] = {"bookType": "AUDIOBOOK"}
     audiobook["audiobookProgress"] = {"percentage": 77.0}
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=1)
+    pair_audiobook(conn, 2, 1)
     _fake_books_client([ebook, audiobook], monkeypatch)
 
     library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
@@ -845,7 +849,7 @@ def test_sync_paired_audiobook_upgrades_existing_wanted_entry_to_finished(conn, 
     )
     audiobook["id"] = 2
     audiobook["primaryFile"] = {"bookType": "AUDIOBOOK"}
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=1)
+    pair_audiobook(conn, 2, 1)
     _fake_books_client([ebook, audiobook], monkeypatch)
 
     library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
@@ -868,7 +872,7 @@ def test_sync_paired_audiobook_does_not_downgrade_finished_entry(conn, monkeypat
     audiobook = _grimmory_book(title="Dune (Audiobook)", read_status="READING")
     audiobook["id"] = 2
     audiobook["primaryFile"] = {"bookType": "AUDIOBOOK"}
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=1)
+    pair_audiobook(conn, 2, 1)
     _fake_books_client([ebook, audiobook], monkeypatch)
 
     library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
@@ -896,7 +900,7 @@ def test_sync_paired_audiobook_tie_keeps_ebooks_own_finished_at(conn, monkeypatc
     )
     audiobook["id"] = 2
     audiobook["primaryFile"] = {"bookType": "AUDIOBOOK"}
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=1)
+    pair_audiobook(conn, 2, 1)
     _fake_books_client([ebook, audiobook], monkeypatch)
 
     library_check.sync_user_reading_status(conn, user.id, "https://grimmory.example.com", "token")
@@ -940,8 +944,8 @@ def test_sync_ebook_finishing_pushes_paired_audiobook_to_100_percent(conn, monke
     user = models.get_or_create_user(conn, "alice")
     book = models.create_book(conn, title="Dune", author="Frank Herbert", isbn="9780441172719")
     models.set_book_grimmory_id(conn, book.id, 1)
+    pair_audiobook(conn, 2, 1)
     models.add_tbr_entry(conn, user.id, book.id)  # starts "wanted"
-    models.set_linked_edition(conn, edition_grimmory_id=2, ebook_grimmory_id=1, format="AUDIOBOOK")
 
     ebook = _grimmory_book(title="Dune", read_status="READ", date_finished="2026-01-01T00:00:00Z")
     ebook["id"] = 1
@@ -2115,3 +2119,21 @@ def test_is_configured_false_without_grimmory_base_url_env(conn, configured_sett
     monkeypatch.delenv("GRIMMORY_BASE_URL")
 
     assert library_check.is_configured(conn) is False
+
+
+def test_sync_reuses_the_local_book_for_a_grimmory_book_instead_of_copying_it(conn, monkeypatch):
+    # Issue #22: a book with no ISBN used to get a fresh local copy on every unmatched sync.
+    monkeypatch.setattr(library_check, "_maybe_download_cover", lambda *a, **k: None)
+    alice = models.get_or_create_user(conn, "alice")
+    bob = models.get_or_create_user(conn, "bob")
+    book = models.create_book(conn, title="Project Hail Mary")
+    models.set_book_grimmory_id(conn, book.id, 249)
+    models.add_tbr_entry(conn, alice.id, book.id)
+    grimmory_book = _grimmory_book(title="Project Hail Mary (Unabridged)", isbn13=None, read_status="READING")
+    grimmory_book["id"] = 249
+    _fake_books_client([grimmory_book], monkeypatch)
+
+    library_check.sync_user_reading_status(conn, bob.id, "https://grimmory.example.com", "token")
+
+    assert [e.book.id for e in models.list_tbr_entries_with_books(conn, bob.id)] == [book.id]
+    assert len(models.list_books(conn)) == 1

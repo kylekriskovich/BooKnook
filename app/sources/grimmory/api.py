@@ -243,7 +243,7 @@ def update_book_finished_date(
 #   auto-sets dateFinished the moment it crosses into READ - there's no separate "mark as read"
 #   field to set. Used to push a paired edition to 100%/READ when its sibling finishes (they're
 #   the same underlying book, split into two Grimmory records only because Grimmory's own
-#   audiobook/ebook pairing is broken - see app.models.audiobook_pairings).
+#   audiobook/ebook pairing is broken - see models.pair_audiobook).
 # Parameters:
 # - base_url (str): Grimmory base URL.
 # - access_token (str): Calling user's own Grimmory access token.

@@ -11,9 +11,10 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from app import library_check, schemas
 from app.deps import get_db, require_admin
 from app.models import (
-    clear_audiobook_pairing,
-    clear_linked_edition,
     get_audiobook_pairings,
+    pair_audiobook,
+    set_book_grimmory_id,
+    unpair_audiobook,
     get_book,
     get_hardcover_api_key,
     get_library_catalog,
@@ -21,10 +22,7 @@ from app.models import (
     get_service_account,
     get_sync_interval_minutes,
     list_aggregate_tbr,
-    set_audiobook_pairing,
-    set_book_manual_match_and_grimmory_id,
     set_hardcover_api_key,
-    set_linked_edition,
     set_service_account,
     set_sync_interval_minutes,
 )
@@ -168,9 +166,9 @@ def api_admin_match_book(
         # Unmatch: clear the pin and recompute grimmory_book_id from the fuzzy matcher (or None).
         catalog = get_library_catalog(db_connection)
         fallback = library_check.find_catalog_match(book.title, book.isbn, book.author, catalog)
-        set_book_manual_match_and_grimmory_id(
-            db_connection, book_id, None, fallback.grimmory_id if fallback else None
-        )
+        fallback_id = fallback.grimmory_id if fallback else None
+        if not set_book_grimmory_id(db_connection, book_id, fallback_id, manual=False):
+            set_book_grimmory_id(db_connection, book_id, None)
         return Response(status_code=204)
 
     target = _catalog_by_grimmory_id(db_connection).get(payload.grimmory_id)
@@ -188,7 +186,7 @@ def api_admin_match_book(
         detail = f'Already matched to "{owner.title}"' if owner else "Already matched to another book"
         raise HTTPException(status_code=409, detail=detail)
 
-    set_book_manual_match_and_grimmory_id(db_connection, book_id, payload.grimmory_id, payload.grimmory_id)
+    set_book_grimmory_id(db_connection, book_id, payload.grimmory_id, manual=True)
     return Response(status_code=204)
 
 
@@ -205,10 +203,7 @@ def api_admin_pair_audiobook(
         raise HTTPException(status_code=404, detail="Not an audiobook in the current catalog")
 
     if payload.ebook_grimmory_id is None:
-        clear_audiobook_pairing(db_connection, audiobook_grimmory_id)
-        # Dual-write during the DESIGN-multi-edition-refactor.md Phase 1-3 transition - see
-        # linked_editions in app/models.py. Remove once Phase 3 retires audiobook_pairings.
-        clear_linked_edition(db_connection, audiobook_grimmory_id)
+        unpair_audiobook(db_connection, audiobook_grimmory_id)
         return Response(status_code=204)
 
     ebook_entry = catalog_by_id.get(payload.ebook_grimmory_id)
@@ -217,13 +212,12 @@ def api_admin_pair_audiobook(
     if ebook_entry.format == "AUDIOBOOK":
         raise HTTPException(status_code=422, detail="Cannot pair to another audiobook")
 
-    # linked_editions first - its UNIQUE(ebook_grimmory_id, format) can reject this pairing;
-    # audiobook_pairings has no such constraint.
+    # The pair hangs off the local book holding the ebook; one is made if nobody has it yet.
+    book_id = library_check.get_or_create_book_for_catalog_entry(db_connection, ebook_entry).id
     try:
-        set_linked_edition(db_connection, audiobook_grimmory_id, payload.ebook_grimmory_id, "AUDIOBOOK")
+        pair_audiobook(db_connection, audiobook_grimmory_id, book_id)
     except sqlite3.IntegrityError:
         raise HTTPException(status_code=422, detail="This ebook already has a different audiobook linked")
-    set_audiobook_pairing(db_connection, audiobook_grimmory_id, payload.ebook_grimmory_id)
     return Response(status_code=204)
 
 

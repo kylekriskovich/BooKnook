@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 from dataclasses import dataclass, field
 from typing import Optional
 
+logger = logging.getLogger(__name__)
 DEFAULT_DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "tbr.db")
 
 
@@ -76,7 +78,7 @@ class TBREntryDetail:
     added_at: str
     book: Book
     owned: Optional[bool] = None
-    # Drives the "Audiobook available" badge (app.models.audiobook_pairings). None when `owned`
+    # Drives the "Audiobook available" badge (a paired audiobook edition). None when `owned`
     # is also None (library-check unconfigured).
     has_paired_audiobook: Optional[bool] = None
     finished_at: Optional[str] = None
@@ -294,38 +296,59 @@ def set_sync_to_device_shelf_id(
 
 
 # --- books ---
+# A book's Grimmory id, manual-match flag and file format live on its main edition: the ebook,
+# else whichever edition it has. Book keeps them as plain fields so callers needn't join.
+_BOOK_COLUMNS = """
+    books.id AS book_id, books.title, books.author, books.isbn, books.cover_url,
+    books.published_date, books.page_count, books.cover_color,
+    main.source_id AS grimmory_book_id,
+    CASE WHEN main.manual THEN main.source_id END AS manual_match_grimmory_id,
+    main.format AS format"""
+_MAIN_EDITION_JOIN = """
+    LEFT JOIN editions main ON main.id = (
+        SELECT id FROM editions WHERE book_id = books.id ORDER BY kind != 'ebook', id LIMIT 1
+    )"""
 
 def get_book(db_connection: sqlite3.Connection, book_id: int) -> Optional[Book]:
-    row = db_connection.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
-    return _row_to_book(row) if row else None
+    row = db_connection.execute(
+        f"SELECT {_BOOK_COLUMNS} FROM books {_MAIN_EDITION_JOIN} WHERE books.id = ?", (book_id,)
+    ).fetchone()
+    return _row_to_book(row, id_column="book_id") if row else None
 
 
 def get_book_by_isbn(db_connection: sqlite3.Connection, isbn: str) -> Optional[Book]:
-    row = db_connection.execute("SELECT * FROM books WHERE isbn = ?", (isbn,)).fetchone()
-    return _row_to_book(row) if row else None
+    row = db_connection.execute(
+        f"SELECT {_BOOK_COLUMNS} FROM books {_MAIN_EDITION_JOIN} WHERE books.isbn = ?", (isbn,)
+    ).fetchone()
+    return _row_to_book(row, id_column="book_id") if row else None
 
 
 def list_books(db_connection: sqlite3.Connection) -> list[Book]:
-    rows = db_connection.execute("SELECT * FROM books ORDER BY id").fetchall()
-    return [_row_to_book(r) for r in rows]
+    rows = db_connection.execute(
+        f"SELECT {_BOOK_COLUMNS} FROM books {_MAIN_EDITION_JOIN} ORDER BY books.id"
+    ).fetchall()
+    return [_row_to_book(r, id_column="book_id") for r in rows]
 
 
 def find_book_id_claiming_grimmory_id(
     db_connection: sqlite3.Connection, grimmory_id: int, exclude_book_id: Optional[int] = None
 ) -> Optional[int]:
-    # Indexed WHERE query in place of a full-table Python scan (issue #17). A book's claim is its
-    # manual pin if set, else its auto-matched grimmory_book_id - mirrors find_owning_book_id's
-    # old per-row logic.
     row = db_connection.execute(
         """
-        SELECT id FROM books
-        WHERE (manual_match_grimmory_id = ? OR (manual_match_grimmory_id IS NULL AND grimmory_book_id = ?))
-          AND (? IS NULL OR id != ?)
-        LIMIT 1
+        SELECT book_id FROM editions
+        WHERE source = 'grimmory' AND source_id = ? AND kind = 'ebook' AND (? IS NULL OR book_id != ?)
         """,
-        (grimmory_id, grimmory_id, exclude_book_id, exclude_book_id),
+        (grimmory_id, exclude_book_id, exclude_book_id),
     ).fetchone()
-    return row["id"] if row else None
+    return row["book_id"] if row else None
+
+
+def find_book_id_for_grimmory_id(db_connection: sqlite3.Connection, grimmory_id: int) -> Optional[int]:
+    """The local book holding this Grimmory book as any edition."""
+    row = db_connection.execute(
+        "SELECT book_id FROM editions WHERE source = 'grimmory' AND source_id = ?", (grimmory_id,)
+    ).fetchone()
+    return row["book_id"] if row else None
 
 
 def create_book(
@@ -370,17 +393,15 @@ def list_all_tbr_entries(db_connection: sqlite3.Connection) -> list[TBREntry]:
 
 def list_tbr_entries_with_books(db_connection: sqlite3.Connection, user_id: int) -> list[TBREntryDetail]:
     rows = db_connection.execute(
-        """
+        f"""
         SELECT tbr_entries.id AS entry_id, tbr_entries.status, tbr_entries.added_at,
                tbr_entries.finished_at, tbr_entries.started_at, tbr_entries.started_at_manual,
                tbr_entries.rating, tbr_entries.sort_order, tbr_entries.audiobook_progress_percent,
                tbr_entries.owns_physical, tbr_entries.physical_page_count,
                tbr_entries.reading_progress_percent,
-               books.id AS book_id, books.title, books.author, books.isbn, books.cover_url,
-               books.published_date, books.page_count, books.grimmory_book_id, books.cover_color,
-               books.manual_match_grimmory_id, books.format
+               {_BOOK_COLUMNS}
         FROM tbr_entries
-        JOIN books ON books.id = tbr_entries.book_id
+        JOIN books ON books.id = tbr_entries.book_id {_MAIN_EDITION_JOIN}
         WHERE tbr_entries.user_id = ?
         ORDER BY tbr_entries.added_at DESC
         """,
@@ -409,12 +430,10 @@ def list_tbr_entries_with_books(db_connection: sqlite3.Connection, user_id: int)
 def list_aggregate_tbr(db_connection: sqlite3.Connection) -> list[AggregateTBREntry]:
     """All TBR entries across every user, deduplicated by book, with who wants each."""
     rows = db_connection.execute(
-        """
-        SELECT books.id AS book_id, books.title, books.author, books.isbn, books.cover_url,
-               books.published_date, books.page_count, books.grimmory_book_id, books.cover_color,
-               books.manual_match_grimmory_id, books.format, users.name AS user_name
+        f"""
+        SELECT {_BOOK_COLUMNS}, users.name AS user_name
         FROM tbr_entries
-        JOIN books ON books.id = tbr_entries.book_id
+        JOIN books ON books.id = tbr_entries.book_id {_MAIN_EDITION_JOIN}
         JOIN users ON users.id = tbr_entries.user_id
         ORDER BY books.title COLLATE NOCASE, users.name COLLATE NOCASE
         """
@@ -520,43 +539,58 @@ def set_book_page_count(db_connection: sqlite3.Connection, book_id: int, page_co
     db_connection.commit()
 
 
+def _main_edition_id(db_connection: sqlite3.Connection, book_id: int) -> Optional[int]:
+    row = db_connection.execute(
+        "SELECT id FROM editions WHERE book_id = ? ORDER BY kind != 'ebook', id LIMIT 1", (book_id,)
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def set_book_format(db_connection: sqlite3.Connection, book_id: int, book_format: Optional[str]) -> None:
-    db_connection.execute("UPDATE books SET format = ? WHERE id = ?", (book_format, book_id))
-    db_connection.commit()
+    edition_id = _main_edition_id(db_connection, book_id)
+    if edition_id is not None:
+        db_connection.execute("UPDATE editions SET format = ? WHERE id = ?", (book_format, edition_id))
+        db_connection.commit()
 
 
+# Function Name: set_book_grimmory_id
+# Description: Points a book's main edition at a Grimmory book, or removes it (None). Skipped when
+#   another local book already holds that Grimmory id, so one Grimmory book never has two copies.
+# Parameters:
+# - db_connection: Database connection.
+# - book_id (int): Local book id.
+# - grimmory_book_id (Optional[int]): Grimmory book id, or None to clear it.
+# - manual (Optional[bool]): Set or clear the admin-match flag; None keeps it as is.
+# Returns: Whether the book now holds that id (bool)
 def set_book_grimmory_id(
-    db_connection: sqlite3.Connection, book_id: int, grimmory_book_id: Optional[int]
-) -> None:
-    db_connection.execute(
-        "UPDATE books SET grimmory_book_id = ? WHERE id = ?", (grimmory_book_id, book_id)
-    )
-    db_connection.commit()
-
-
-def set_book_manual_match_grimmory_id(
-    db_connection: sqlite3.Connection, book_id: int, grimmory_book_id: Optional[int]
-) -> None:
-    db_connection.execute(
-        "UPDATE books SET manual_match_grimmory_id = ? WHERE id = ?", (grimmory_book_id, book_id)
-    )
-    db_connection.commit()
-
-
-def set_book_manual_match_and_grimmory_id(
     db_connection: sqlite3.Connection,
     book_id: int,
-    manual_match_grimmory_id: Optional[int],
     grimmory_book_id: Optional[int],
-) -> None:
-    """Sets both columns in a single UPDATE + commit — used by POST /api/admin/books/{id}/match
-    (match and unmatch) so the pin and its immediate effect on grimmory_book_id can never be left
-    inconsistent by a crash between two separate writes."""
-    db_connection.execute(
-        "UPDATE books SET manual_match_grimmory_id = ?, grimmory_book_id = ? WHERE id = ?",
-        (manual_match_grimmory_id, grimmory_book_id, book_id),
-    )
+    manual: Optional[bool] = None,
+) -> bool:
+    edition_id = _main_edition_id(db_connection, book_id)
+    if grimmory_book_id is None:
+        if edition_id is not None:
+            db_connection.execute("DELETE FROM editions WHERE id = ?", (edition_id,))
+            db_connection.commit()
+        return True
+    holder = find_book_id_for_grimmory_id(db_connection, grimmory_book_id)
+    if holder is not None and holder != book_id:
+        logger.warning("Grimmory book %s already belongs to book %s; not giving it to book %s",
+                       grimmory_book_id, holder, book_id)
+        return False
+    if edition_id is None:
+        db_connection.execute(
+            "INSERT INTO editions (book_id, kind, source_id, manual) VALUES (?, 'ebook', ?, ?)",
+            (book_id, grimmory_book_id, bool(manual)),
+        )
+    else:
+        db_connection.execute(
+            "UPDATE editions SET source_id = ?, manual = COALESCE(?, manual) WHERE id = ?",
+            (grimmory_book_id, manual, edition_id),
+        )
     db_connection.commit()
+    return True
 
 
 def set_tbr_entry_rating(db_connection: sqlite3.Connection, entry_id: int, rating: Optional[int]) -> None:
@@ -909,87 +943,64 @@ def search_library_catalog(
     return [_row_to_library_catalog_entry(r) for r in rows]
 
 
-def set_audiobook_pairing(
-    db_connection: sqlite3.Connection, audiobook_grimmory_id: int, ebook_grimmory_id: int
-) -> None:
+# --- audiobook pairing: a book's audiobook edition, set by an admin ---
+
+
+# Function Name: pair_audiobook
+# Description: Makes a Grimmory audiobook the audiobook edition of the book holding an ebook,
+#   moving it off any earlier pairing.
+# Parameters:
+# - db_connection: Database connection.
+# - audiobook_grimmory_id (int): The audiobook's Grimmory book id.
+# - book_id (int): Local book that holds the ebook.
+# Returns: None. Raises sqlite3.IntegrityError if that book already has another audiobook.
+def pair_audiobook(db_connection: sqlite3.Connection, audiobook_grimmory_id: int, book_id: int) -> None:
+    try:
+        db_connection.execute(
+            """
+            INSERT INTO editions (book_id, kind, source_id, format, manual)
+            VALUES (?, 'audiobook', ?, 'AUDIOBOOK', 1)
+            ON CONFLICT (source, source_id) DO UPDATE SET book_id = excluded.book_id
+            """,
+            (book_id, audiobook_grimmory_id),
+        )
+    except sqlite3.IntegrityError:
+        db_connection.rollback()
+        raise
+    db_connection.commit()
+
+
+def unpair_audiobook(db_connection: sqlite3.Connection, audiobook_grimmory_id: int) -> None:
     db_connection.execute(
-        """
-        INSERT INTO audiobook_pairings (audiobook_grimmory_id, ebook_grimmory_id) VALUES (?, ?)
-        ON CONFLICT(audiobook_grimmory_id) DO UPDATE SET ebook_grimmory_id = excluded.ebook_grimmory_id
-        """,
-        (audiobook_grimmory_id, ebook_grimmory_id),
+        "DELETE FROM editions WHERE source = 'grimmory' AND source_id = ? AND kind = 'audiobook' AND manual = 1",
+        (audiobook_grimmory_id,),
     )
     db_connection.commit()
 
 
-def clear_audiobook_pairing(db_connection: sqlite3.Connection, audiobook_grimmory_id: int) -> None:
-    db_connection.execute(
-        "DELETE FROM audiobook_pairings WHERE audiobook_grimmory_id = ?", (audiobook_grimmory_id,)
-    )
-    db_connection.commit()
+_PAIRS_SQL = """
+    SELECT a.source_id AS edition_grimmory_id, e.source_id AS ebook_grimmory_id, a.format
+    FROM editions a JOIN editions e ON e.book_id = a.book_id AND e.kind = 'ebook'
+    WHERE a.kind = 'audiobook'
+"""
 
 
 def get_audiobook_pairings(db_connection: sqlite3.Connection) -> dict[int, int]:
-    rows = db_connection.execute(
-        "SELECT audiobook_grimmory_id, ebook_grimmory_id FROM audiobook_pairings"
-    ).fetchall()
-    return {row["audiobook_grimmory_id"]: row["ebook_grimmory_id"] for row in rows}
-
-
-# --- linked_editions (Phase 1 generalization of audiobook_pairings - see
-# DESIGN-multi-edition-refactor.md) ---
-
-
-def set_linked_edition(
-    db_connection: sqlite3.Connection, edition_grimmory_id: int, ebook_grimmory_id: int, format: str
-) -> None:
-    db_connection.execute(
-        """
-        INSERT INTO linked_editions (edition_grimmory_id, ebook_grimmory_id, format) VALUES (?, ?, ?)
-        ON CONFLICT(edition_grimmory_id) DO UPDATE SET ebook_grimmory_id = excluded.ebook_grimmory_id,
-                                                        format = excluded.format
-        """,
-        (edition_grimmory_id, ebook_grimmory_id, format),
-    )
-    db_connection.commit()
-
-
-def clear_linked_edition(db_connection: sqlite3.Connection, edition_grimmory_id: int) -> None:
-    db_connection.execute(
-        "DELETE FROM linked_editions WHERE edition_grimmory_id = ?", (edition_grimmory_id,)
-    )
-    db_connection.commit()
+    """Audiobook Grimmory id -> its paired ebook's Grimmory id."""
+    rows = db_connection.execute(_PAIRS_SQL).fetchall()
+    return {row["edition_grimmory_id"]: row["ebook_grimmory_id"] for row in rows}
 
 
 def get_linked_editions(db_connection: sqlite3.Connection) -> list[LinkedEdition]:
-    rows = db_connection.execute(
-        "SELECT edition_grimmory_id, ebook_grimmory_id, format FROM linked_editions"
-    ).fetchall()
-    return [
-        LinkedEdition(
-            edition_grimmory_id=row["edition_grimmory_id"],
-            ebook_grimmory_id=row["ebook_grimmory_id"],
-            format=row["format"],
-        )
-        for row in rows
-    ]
+    rows = db_connection.execute(_PAIRS_SQL).fetchall()
+    return [LinkedEdition(row["edition_grimmory_id"], row["ebook_grimmory_id"], row["format"]) for row in rows]
 
 
 def get_linked_editions_for_ebook(
     db_connection: sqlite3.Connection, ebook_grimmory_id: int
 ) -> list[LinkedEdition]:
-    rows = db_connection.execute(
-        "SELECT edition_grimmory_id, ebook_grimmory_id, format FROM linked_editions WHERE ebook_grimmory_id = ?",
-        (ebook_grimmory_id,),
-    ).fetchall()
-    return [
-        LinkedEdition(
-            edition_grimmory_id=row["edition_grimmory_id"],
-            ebook_grimmory_id=row["ebook_grimmory_id"],
-            format=row["format"],
-        )
-        for row in rows
-    ]
+    rows = db_connection.execute(_PAIRS_SQL + " AND e.source_id = ?", (ebook_grimmory_id,)).fetchall()
+    return [LinkedEdition(row["edition_grimmory_id"], row["ebook_grimmory_id"], row["format"]) for row in rows]
 
 
 # --- settings: one key/value table for deployment-wide configuration ---

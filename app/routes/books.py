@@ -84,9 +84,7 @@ def api_book_detail(
     if entry is None:
         raise HTTPException(status_code=404, detail="Not found")
 
-    # Paired audiobook id, keyed off grimmory_book_id. Reads linked_editions rather than
-    # get_audiobook_pairings's reverse dict, whose UNIQUE constraint rules out two audiobooks
-    # ever colliding on the same ebook.
+    # The book's paired audiobook edition, if any.
     audiobook_grimmory_id = None
     if entry.book.grimmory_book_id is not None:
         linked = get_linked_editions_for_ebook(db_connection, entry.book.grimmory_book_id)

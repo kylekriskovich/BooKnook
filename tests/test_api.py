@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.conftest import pair_audiobook
 from app import migrations
 from app.sources.grimmory.client import GrimmoryError
 from app import dates, hardcover, library_check, main, models
@@ -206,7 +207,7 @@ def test_api_home_entry_flags_paired_audiobook_availability(client):
     )
     # has_paired_audiobook reads linked_editions (not the legacy audiobook_pairings table) -
     # see app/routes/shelves.py:_tbr_entries_for_user.
-    models.set_linked_edition(conn, edition_grimmory_id=99, ebook_grimmory_id=1, format="AUDIOBOOK")
+    pair_audiobook(conn, 99, 1)
     conn.close()
 
     response = client.get("/api/home")
@@ -1221,11 +1222,10 @@ def test_api_book_detail_includes_paired_audiobook_stats(client, monkeypatch):
     entry = models.add_tbr_entry(conn, user.id, ebook.id, status="reading")
     models.set_tbr_entry_started_at(conn, entry.id, "2026-01-01", manual=True)
     models.set_tbr_entry_audiobook_progress_percent(conn, entry.id, 63.2)
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=99, ebook_grimmory_id=42)
+    pair_audiobook(conn, 99, 42)
     # api_book_detail now reads linked_editions (DESIGN-multi-edition-refactor.md Phase 2 fix),
     # not audiobook_pairings directly - populate both, matching what the real dual-write endpoint
     # (api_admin_pair_audiobook) would actually produce.
-    models.set_linked_edition(conn, edition_grimmory_id=99, ebook_grimmory_id=42, format="AUDIOBOOK")
     models.set_grimmory_refresh_token(conn, user.id, "stored-refresh")
     conn.close()
 
@@ -1280,11 +1280,10 @@ def test_api_book_detail_burndown_merges_sessions_across_linked_editions(client,
     models.set_book_grimmory_id(conn, ebook.id, 42)
     entry = models.add_tbr_entry(conn, user.id, ebook.id, status="reading")
     models.set_tbr_entry_started_at(conn, entry.id, "2026-01-01", manual=True)
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=99, ebook_grimmory_id=42)
+    pair_audiobook(conn, 99, 42)
     # api_book_detail now reads linked_editions (DESIGN-multi-edition-refactor.md Phase 2 fix),
     # not audiobook_pairings directly - populate both, matching what the real dual-write endpoint
     # (api_admin_pair_audiobook) would actually produce.
-    models.set_linked_edition(conn, edition_grimmory_id=99, ebook_grimmory_id=42, format="AUDIOBOOK")
     models.set_grimmory_refresh_token(conn, user.id, "stored-refresh")
     conn.close()
 
@@ -1318,11 +1317,10 @@ def test_api_book_detail_derives_started_at_from_earliest_of_any_linked_edition(
     ebook = models.create_book(conn, title="Dungeon Crawler Carl")
     models.set_book_grimmory_id(conn, ebook.id, 42)
     entry = models.add_tbr_entry(conn, user.id, ebook.id, status="reading")
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=99, ebook_grimmory_id=42)
+    pair_audiobook(conn, 99, 42)
     # api_book_detail now reads linked_editions (DESIGN-multi-edition-refactor.md Phase 2 fix),
     # not audiobook_pairings directly - populate both, matching what the real dual-write endpoint
     # (api_admin_pair_audiobook) would actually produce.
-    models.set_linked_edition(conn, edition_grimmory_id=99, ebook_grimmory_id=42, format="AUDIOBOOK")
     models.set_grimmory_refresh_token(conn, user.id, "stored-refresh")
     conn.close()
 
@@ -2204,34 +2202,28 @@ def test_api_admin_pair_audiobook_422s_and_leaves_no_partial_write_on_conflict(c
 def test_baseline_migration_backfills_linked_editions_from_audiobook_pairings(tmp_path):
     # A pre-versioning database with an audiobook_pairings row gets it copied into linked_editions.
     conn = models.get_connection(str(tmp_path / "backfill.db"))
-    migrations.migrate(conn)
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=1)
+    migrations._m001_baseline(conn)
+    conn.execute("INSERT INTO audiobook_pairings VALUES (2, 1)")
 
     migrations._m001_baseline(conn)
     migrations._m001_baseline(conn)  # idempotency check
 
-    assert models.get_linked_editions(conn) == [
-        models.LinkedEdition(edition_grimmory_id=2, ebook_grimmory_id=1, format="AUDIOBOOK")
-    ]
+    assert [tuple(r) for r in conn.execute("SELECT * FROM linked_editions")] == [(2, 1, "AUDIOBOOK")]
     conn.close()
 
 
 def test_baseline_migration_reconciles_legacy_duplicate_audiobook_pairings(tmp_path):
-    # Two legacy audiobook_pairings rows sharing an ebook (only possible pre-migration, before
-    # linked_editions' UNIQUE(ebook_grimmory_id, format) existed) collide on the INSERT OR IGNORE
-    # backfill - the losing row must be cleaned out of audiobook_pairings too, not left dangling.
+    # Two legacy audiobook_pairings rows sharing an ebook collide on the backfill; the losing row
+    # must be cleaned out of audiobook_pairings too, not left dangling.
     conn = models.get_connection(str(tmp_path / "backfill_dup.db"))
-    migrations.migrate(conn)
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=1)
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=3, ebook_grimmory_id=1)
+    migrations._m001_baseline(conn)
+    conn.executemany("INSERT INTO audiobook_pairings VALUES (?, 1)", [(2,), (3,)])
 
     migrations._m001_baseline(conn)
 
-    linked = models.get_linked_editions(conn)
-    assert len(linked) == 1
-    surviving_audiobook_id = linked[0].edition_grimmory_id
-    assert surviving_audiobook_id in (2, 3)
-    assert models.get_audiobook_pairings(conn) == {surviving_audiobook_id: 1}
+    linked = conn.execute("SELECT edition_grimmory_id, ebook_grimmory_id FROM linked_editions").fetchall()
+    assert len(linked) == 1 and linked[0][1] == 1
+    assert [tuple(r) for r in conn.execute("SELECT * FROM audiobook_pairings")] == [(linked[0][0], 1)]
     conn.close()
 
 
@@ -2333,7 +2325,7 @@ def test_api_admin_library_search_excludes_already_paired_ebooks_when_pairing(cl
             ),
         ],
     )
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=3, ebook_grimmory_id=1)
+    pair_audiobook(conn, 3, 1)
     conn.close()
 
     response = client.get(
@@ -2357,7 +2349,7 @@ def test_api_admin_library_search_does_not_exclude_paired_ebooks_for_the_general
             ),
         ],
     )
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=3, ebook_grimmory_id=1)
+    pair_audiobook(conn, 3, 1)
     conn.close()
 
     response = client.get("/api/admin/library-search", params={"q": "dune"})

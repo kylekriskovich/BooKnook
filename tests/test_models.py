@@ -1,5 +1,6 @@
 import pytest
 
+from tests.conftest import pair_audiobook
 from app import migrations
 from app import models
 
@@ -122,6 +123,7 @@ def test_set_book_format(conn):
     book = models.create_book(conn, "Dune", isbn="9780441172719")
     assert book.format is None
 
+    models.set_book_grimmory_id(conn, book.id, 7)
     models.set_book_format(conn, book.id, "AUDIOBOOK")
 
     assert models.get_book(conn, book.id).format == "AUDIOBOOK"
@@ -373,19 +375,19 @@ def test_get_library_catalog_round_trips_format(conn):
 
 
 def test_set_audiobook_pairing_round_trips(conn):
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=1)
+    pair_audiobook(conn, 2, 1)
     assert models.get_audiobook_pairings(conn) == {2: 1}
 
 
 def test_set_audiobook_pairing_overwrites_existing_pairing_for_same_audiobook(conn):
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=1)
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=99)
+    pair_audiobook(conn, 2, 1)
+    pair_audiobook(conn, 2, 99)
     assert models.get_audiobook_pairings(conn) == {2: 99}
 
 
 def test_clear_audiobook_pairing_removes_it(conn):
-    models.set_audiobook_pairing(conn, audiobook_grimmory_id=2, ebook_grimmory_id=1)
-    models.clear_audiobook_pairing(conn, audiobook_grimmory_id=2)
+    pair_audiobook(conn, 2, 1)
+    models.unpair_audiobook(conn, 2)
     assert models.get_audiobook_pairings(conn) == {}
 
 
@@ -570,3 +572,14 @@ def test_physical_session_functions_never_touch_grimmory_rows(conn):
     assert models.get_physical_reading_session(conn, row_id) is None
     models.delete_physical_reading_session(conn, row_id)
     assert len(models.list_cached_reading_sessions(conn, entry.id, "EBOOK")) == 1
+
+
+def test_a_grimmory_book_belongs_to_one_local_book_only(conn):
+    first = models.create_book(conn, "Dune")
+    second = models.create_book(conn, "Dune (copy)")
+    assert models.set_book_grimmory_id(conn, first.id, 10)
+
+    assert not models.set_book_grimmory_id(conn, second.id, 10)
+
+    assert models.get_book(conn, second.id).grimmory_book_id is None
+    assert models.find_book_id_for_grimmory_id(conn, 10) == first.id

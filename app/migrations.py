@@ -428,12 +428,99 @@ def _m004_one_reading_sessions_table(db_connection: sqlite3.Connection) -> None:
     db_connection.execute("DROP TABLE physical_reading_sessions")
     db_connection.execute("DROP TABLE cached_reading_sessions")
 
+
+def _m005_editions(db_connection: sqlite3.Connection) -> None:
+    # A book's Grimmory copies become `editions` rows (one per Grimmory book id, ever), replacing
+    # books.grimmory_book_id/manual_match_grimmory_id/format, linked_editions and audiobook_pairings.
+    q = db_connection.execute
+
+    # 1. Local books sharing a Grimmory id are duplicates (issue #22): merge each group into one.
+    groups = q(
+        "SELECT grimmory_book_id FROM books WHERE grimmory_book_id IS NOT NULL"
+        " GROUP BY grimmory_book_id HAVING COUNT(*) > 1"
+    ).fetchall()
+    for (grimmory_id,) in groups:
+        rows = q(
+            """
+            SELECT b.*, (SELECT COUNT(*) FROM tbr_entries e WHERE e.book_id = b.id) AS entry_count
+            FROM books b WHERE grimmory_book_id = ?
+            ORDER BY entry_count > 0 DESC, isbn IS NOT NULL DESC, id
+            """,
+            (grimmory_id,),
+        ).fetchall()
+        keep, others = rows[0], rows[1:]
+        for other in others:
+            for entry_id, user_id in q("SELECT id, user_id FROM tbr_entries WHERE book_id = ?", (other["id"],)).fetchall():
+                existing = q(
+                    "SELECT id FROM tbr_entries WHERE book_id = ? AND user_id = ?", (keep["id"], user_id)
+                ).fetchone()
+                if existing is None:
+                    q("UPDATE tbr_entries SET book_id = ? WHERE id = ?", (keep["id"], entry_id))
+                else:  # same reader on both copies: keep one entry, move its sessions over
+                    q("UPDATE OR IGNORE reading_sessions SET entry_id = ? WHERE entry_id = ?", (existing[0], entry_id))
+                    q("DELETE FROM tbr_entries WHERE id = ?", (entry_id,))
+            q("DELETE FROM books WHERE id = ?", (other["id"],))
+            for column in ("author", "cover_url", "published_date", "page_count", "cover_color", "isbn",
+                           "manual_match_grimmory_id"):
+                q(f"UPDATE books SET {column} = ? WHERE id = ? AND {column} IS NULL", (other[column], keep["id"]))
+
+    # 2. Paired ebooks nobody has on a shelf yet still need a book to hang the pair on.
+    q(
+        """
+        INSERT INTO books (title, author, isbn, published_date, grimmory_book_id, format)
+        SELECT c.title, (SELECT group_concat(value, ', ') FROM json_each(COALESCE(c.authors, '[]'))),
+               CASE WHEN EXISTS (SELECT 1 FROM books x WHERE x.isbn = COALESCE(c.isbn13, c.isbn10))
+                    THEN NULL ELSE COALESCE(c.isbn13, c.isbn10) END,
+               c.published_date, c.grimmory_id, c.format
+        FROM (SELECT DISTINCT ebook_grimmory_id FROM linked_editions) l
+        JOIN library_catalog c ON c.grimmory_id = l.ebook_grimmory_id
+        WHERE NOT EXISTS (SELECT 1 FROM books b WHERE b.grimmory_book_id = l.ebook_grimmory_id)
+        GROUP BY c.grimmory_id
+        """
+    )
+
+    q(
+        """
+        CREATE TABLE editions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL CHECK (kind IN ('ebook', 'audiobook')),
+            source TEXT NOT NULL DEFAULT 'grimmory',
+            source_id INTEGER NOT NULL,     -- the book's id on that source (Grimmory book id)
+            format TEXT,                    -- file type from the source: EPUB, AZW3, AUDIOBOOK...
+            manual INTEGER NOT NULL DEFAULT 0,  -- set by an admin (match or pairing), not the matcher
+            UNIQUE (source, source_id),
+            UNIQUE (book_id, kind)
+        )
+        """
+    )
+    q(
+        """
+        INSERT INTO editions (book_id, kind, source_id, format, manual)
+        SELECT id, CASE WHEN format = 'AUDIOBOOK' THEN 'audiobook' ELSE 'ebook' END,
+               grimmory_book_id, format, manual_match_grimmory_id IS NOT NULL
+        FROM books WHERE grimmory_book_id IS NOT NULL
+        """
+    )
+    q(
+        """
+        INSERT OR IGNORE INTO editions (book_id, kind, source_id, format, manual)
+        SELECT e.book_id, 'audiobook', l.edition_grimmory_id, l.format, 1
+        FROM linked_editions l JOIN editions e ON e.source_id = l.ebook_grimmory_id AND e.kind = 'ebook'
+        """
+    )
+    for column in ("grimmory_book_id", "manual_match_grimmory_id", "format"):
+        q(f"ALTER TABLE books DROP COLUMN {column}")
+    q("DROP TABLE linked_editions")
+    q("DROP TABLE audiobook_pairings")
+
 # Append-only: MIGRATIONS[n - 1] upgrades a database from version n - 1 to n.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_baseline,
     _m002_goals_per_year,
     _m003_settings_and_one_service_account,
     _m004_one_reading_sessions_table,
+    _m005_editions,
 ]
 LATEST_VERSION = len(MIGRATIONS)
 
