@@ -102,3 +102,22 @@ def test_finished_at_prefers_grimmorys_date_over_first_seen():
     from app.sources.grimmory.adapter import finished_at
     assert finished_at({"dateFinished": "2026-03-01T00:00:00Z"}, "2026-03-05T00:00:00Z") == "2026-03-01T00:00:00Z"
     assert finished_at({}, "2026-03-05T00:00:00Z") == "2026-03-05T00:00:00Z"
+
+
+def test_recompute_stores_the_ledger_and_audio_snapshots(conn):
+    user = models.get_or_create_user(conn, "Alice")
+    book = models.create_book(conn, title="Dune")
+    models.set_book_page_count(conn, book.id, 200)
+    models.set_book_grimmory_id(conn, book.id, 42)
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    models.add_cached_reading_sessions(conn, entry.id, "EBOOK", [
+        {"id": 1, "startTime": "2026-03-01T10:00:00Z", "endProgress": 10.0, "progressDelta": 10.0, "durationSeconds": 600},
+    ])
+    models.set_tbr_entry_audiobook_progress_percent(conn, entry.id, 5.0)
+    models.set_tbr_entry_audiobook_progress_percent(conn, entry.id, 5.0)  # unchanged: no new snapshot
+
+    library_check.recompute_entry(conn, entry.id)
+
+    rows = models.list_daily_reading(conn, user.id)
+    assert [(r["day"], r["pages"], r["seconds"]) for r in rows] == [("2026-03-01", 20.0, 600)]
+    assert [p for _, p in models.list_audiobook_progress_snapshots(conn, entry.id)] == [5.0]

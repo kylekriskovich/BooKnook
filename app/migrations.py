@@ -514,6 +514,34 @@ def _m005_editions(db_connection: sqlite3.Connection) -> None:
     q("DROP TABLE linked_editions")
     q("DROP TABLE audiobook_pairings")
 
+def _m006_reading_ledger(db_connection: sqlite3.Connection) -> None:
+    db_connection.executescript(
+        """
+        -- Page-equivalents and time read per entry per local day (app/domain/ledger.py). Derived:
+        -- rebuilt from reading_sessions by library_check.recompute_entry, never edited by hand.
+        CREATE TABLE daily_reading (
+            entry_id INTEGER NOT NULL REFERENCES tbr_entries(id) ON DELETE CASCADE,
+            day TEXT NOT NULL,
+            pages REAL NOT NULL,
+            seconds INTEGER NOT NULL,
+            estimated INTEGER NOT NULL DEFAULT 0,  -- spread over the span: no usable sessions
+            PRIMARY KEY (entry_id, day)
+        );
+        -- Each change sync sees in an audiobook's overall % (Grimmory's sessions carry no
+        -- position); the ledger spreads each change over the listening in between.
+        CREATE TABLE audiobook_progress_snapshots (
+            entry_id INTEGER NOT NULL REFERENCES tbr_entries(id) ON DELETE CASCADE,
+            seen_at TEXT NOT NULL,
+            percent REAL NOT NULL
+        );
+        CREATE INDEX audiobook_progress_snapshots_by_entry ON audiobook_progress_snapshots(entry_id);
+        -- What sync already knew becomes the first snapshot.
+        INSERT INTO audiobook_progress_snapshots (entry_id, seen_at, percent)
+        SELECT id, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), audiobook_progress_percent
+        FROM tbr_entries WHERE audiobook_progress_percent IS NOT NULL;
+        """
+    )
+
 # Append-only: MIGRATIONS[n - 1] upgrades a database from version n - 1 to n.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_baseline,
@@ -521,6 +549,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m003_settings_and_one_service_account,
     _m004_one_reading_sessions_table,
     _m005_editions,
+    _m006_reading_ledger,
 ]
 LATEST_VERSION = len(MIGRATIONS)
 

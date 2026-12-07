@@ -11,6 +11,8 @@ from rapidfuzz import fuzz
 
 from app.sources.grimmory import adapter, auth as grimmory_auth
 from app import stat_tiles
+from app.dates import instant_to_local_date
+from app.domain import ledger
 from app.dates import parse_instant
 from app.sources.grimmory.api import (
     assign_book_shelves,
@@ -46,12 +48,14 @@ from app.models import (
     get_user,
     is_session_cache_final,
     list_books,
+    list_audiobook_progress_snapshots,
     list_cached_reading_sessions,
     list_physical_reading_sessions,
     list_tbr_entries_with_books,
     list_users,
     mark_session_cache_final,
     remove_tbr_entry,
+    replace_daily_reading,
     replace_library_catalog,
     set_book_cover_url,
     set_book_format,
@@ -375,17 +379,19 @@ def entry_sessions(db_connection, entry) -> EntrySessions:
 
 
 # Function Name: recompute_entry
-# Description: Re-derives an entry's stored started_at (unless set by hand) and reading progress
-#   from its stored sessions. Local only; run after sync and after any local session/date edit.
+# Description: Re-derives an entry's stored started_at (unless set by hand), reading progress and
+#   daily ledger from its stored sessions. Local only; run after sync and after local edits.
 # Parameters:
 # - db_connection: Database connection.
 # - entry_id (int): Local TBR entry id.
+# - entry (Optional[TBREntryDetail]): The entry, when the caller already has it.
 # Returns: None
-def recompute_entry(db_connection, entry_id: int) -> None:
-    stored = get_tbr_entry(db_connection, entry_id)
-    if stored is None:
-        return
-    entry = next(e for e in list_tbr_entries_with_books(db_connection, stored.user_id) if e.id == entry_id)
+def recompute_entry(db_connection, entry_id: int, entry=None) -> None:
+    if entry is None:
+        stored = get_tbr_entry(db_connection, entry_id)
+        if stored is None:
+            return
+        entry = next(e for e in list_tbr_entries_with_books(db_connection, stored.user_id) if e.id == entry_id)
     sessions = entry_sessions(db_connection, entry)
     if not entry.started_at_manual:
         firsts = [
@@ -400,6 +406,46 @@ def recompute_entry(db_connection, entry_id: int) -> None:
         entry, [sessions.main, sessions.physical, sessions.audiobook], [None, None, audiobook_fallback]
     )
     set_tbr_entry_reading_progress_percent(db_connection, entry.id, progress)
+    replace_daily_reading(db_connection, entry.id, entry_ledger(db_connection, entry, sessions))
+
+
+# Function Name: book_length
+# Description: Pages a book's progress % is measured against: the reader's physical copy when
+#   they own one with a page count, else the book's page_count.
+# Parameters:
+# - entry (TBREntryDetail): The entry, with its book.
+# Returns: Page count, or None when unknown (int)
+def book_length(entry) -> Optional[int]:
+    if entry.owns_physical and entry.physical_page_count:
+        return entry.physical_page_count
+    return entry.book.page_count
+
+
+# Function Name: entry_ledger
+# Description: Builds an entry's daily ledger from its stored sessions (see app/domain/ledger.py).
+# Parameters:
+# - db_connection: Database connection.
+# - entry (TBREntryDetail): The entry, with its book.
+# - sessions (EntrySessions): Its stored sessions.
+# Returns: list[ledger.LedgerDay]
+def entry_ledger(db_connection, entry, sessions: "EntrySessions") -> list:
+    if entry.status == "wanted":
+        return []
+    span = None
+    if entry.status == "finished" and entry.started_at and entry.finished_at:
+        start = instant_to_local_date(entry.started_at)
+        end = instant_to_local_date(entry.finished_at)
+        if start and end and end >= start:
+            span = (start, end)
+    return ledger.build(
+        sessions.main,
+        sessions.audiobook,
+        sessions.physical,
+        book_length(entry),
+        main_is_audiobook=main_book_type(entry.book) == "AUDIOBOOK",
+        audio_snapshots=list_audiobook_progress_snapshots(db_connection, entry.id),
+        span=span,
+    )
 
 
 # Function Name: refresh_entry_sessions
@@ -1017,6 +1063,7 @@ def _run_sync_cycle() -> int:
     db_connection = get_connection()
     try:
         _sync_all_user_reading_status(db_connection)
+        rebuild_all_ledgers(db_connection)
         if not is_configured(db_connection):
             return POLL_INTERVAL_WHEN_UNCONFIGURED_SECONDS
         try:
@@ -1026,6 +1073,17 @@ def _run_sync_cycle() -> int:
         return _sync_interval_seconds(db_connection)
     finally:
         db_connection.close()
+
+# Function Name: rebuild_all_ledgers
+# Description: Recomputes every entry from storage (local only), so users whose Grimmory login
+#   lapsed still get ledgers.
+# Parameters:
+# - db_connection: Database connection.
+# Returns: None
+def rebuild_all_ledgers(db_connection) -> None:
+    for user in list_users(db_connection):
+        for entry in list_tbr_entries_with_books(db_connection, user.id):
+            recompute_entry(db_connection, entry.id, entry)
 
 # Function Name: run_periodic_sync
 # Description: Runs continuously for the app's lifetime, syncing then sleeping between cycles.

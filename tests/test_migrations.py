@@ -231,3 +231,19 @@ def test_editions_migration_moves_sessions_when_one_reader_had_both_copies(tmp_p
 
     assert [tuple(r) for r in conn.execute("SELECT id, book_id FROM tbr_entries")] == [(1, 1)]
     assert [r[0] for r in conn.execute("SELECT entry_id FROM reading_sessions")] == [1]
+
+
+def test_ledger_migration_seeds_known_audiobook_progress_as_first_snapshot(tmp_path):
+    conn = _database_at_version_4(tmp_path)
+    migrations._m005_editions(conn)
+    conn.execute("INSERT INTO users (id, name) VALUES (1, 'Alice')")
+    conn.executemany("INSERT INTO books (id, title) VALUES (?, ?)", [(1, "Dune"), (2, "Emma")])
+    conn.executemany(
+        "INSERT INTO tbr_entries (id, user_id, book_id, status, audiobook_progress_percent) VALUES (?, 1, ?, 'reading', ?)",
+        [(1, 1, 42.0), (2, 2, None)],
+    )
+
+    migrations._m006_reading_ledger(conn)
+
+    assert [tuple(r) for r in conn.execute("SELECT entry_id, percent FROM audiobook_progress_snapshots")] == [(1, 42.0)]
+    assert conn.execute("SELECT COUNT(*) FROM daily_reading").fetchone()[0] == 0

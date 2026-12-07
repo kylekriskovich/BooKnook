@@ -105,6 +105,9 @@ once at import in `app/dates.py` — restart after changing), `TBR_LOG_LEVEL`, `
   `reading_sessions` and recomputes its started date and progress (`refresh_entry_sessions`); a
   settled finished entry's sessions are final and never refetched. Pages never call Grimmory for
   sessions: they read storage via `entry_sessions`, and local edits call `recompute_entry`.
+- **`domain/ledger.py`** — the reading ledger: page-equivalents and time per entry per day, on one
+  high-water progress line across editions (audiobook positions come from
+  `audiobook_progress_snapshots`). Pure; stored in `daily_reading` by `library_check.recompute_entry`.
 - **`stat_tiles.py` / `reading_calendar.py`** — pure functions over `TBREntryDetail` + raw Grimmory
   session dicts that build the stats/calendar pages' tiles/heatmap/burndown-chart data (the actual
   SVG/chart rendering is client-side now — see `frontend/src/lib/utils/burndown.ts`). No I/O.

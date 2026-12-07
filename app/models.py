@@ -7,6 +7,7 @@ import logging
 import os
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -601,10 +602,46 @@ def set_tbr_entry_rating(db_connection: sqlite3.Connection, entry_id: int, ratin
 def set_tbr_entry_audiobook_progress_percent(
     db_connection: sqlite3.Connection, entry_id: int, percent: Optional[float]
 ) -> None:
+    current = db_connection.execute(
+        "SELECT audiobook_progress_percent FROM tbr_entries WHERE id = ?", (entry_id,)
+    ).fetchone()
     db_connection.execute(
         "UPDATE tbr_entries SET audiobook_progress_percent = ? WHERE id = ?", (percent, entry_id)
     )
+    if percent is not None and (current is None or current[0] != percent):
+        db_connection.execute(
+            "INSERT INTO audiobook_progress_snapshots (entry_id, seen_at, percent) VALUES (?, ?, ?)",
+            (entry_id, datetime.now(timezone.utc).isoformat(), percent),
+        )
     db_connection.commit()
+
+
+def list_audiobook_progress_snapshots(db_connection: sqlite3.Connection, entry_id: int) -> list[tuple[str, float]]:
+    rows = db_connection.execute(
+        "SELECT seen_at, percent FROM audiobook_progress_snapshots WHERE entry_id = ? ORDER BY seen_at",
+        (entry_id,),
+    ).fetchall()
+    return [(r[0], r[1]) for r in rows]
+
+
+def replace_daily_reading(db_connection: sqlite3.Connection, entry_id: int, days) -> None:
+    db_connection.execute("DELETE FROM daily_reading WHERE entry_id = ?", (entry_id,))
+    db_connection.executemany(
+        "INSERT INTO daily_reading (entry_id, day, pages, seconds, estimated) VALUES (?, ?, ?, ?, ?)",
+        [(entry_id, d.day.isoformat(), d.pages, d.seconds, int(d.estimated)) for d in days],
+    )
+    db_connection.commit()
+
+
+def list_daily_reading(db_connection: sqlite3.Connection, user_id: int) -> list[sqlite3.Row]:
+    return db_connection.execute(
+        """
+        SELECT d.entry_id, d.day, d.pages, d.seconds, d.estimated
+        FROM daily_reading d JOIN tbr_entries e ON e.id = d.entry_id
+        WHERE e.user_id = ? ORDER BY d.day, d.entry_id
+        """,
+        (user_id,),
+    ).fetchall()
 
 
 def set_tbr_entry_reading_progress_percent(
