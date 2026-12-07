@@ -414,6 +414,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/goals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Goals */
+        get: operations["api_goals_api_goals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/search/library": {
         parameters: {
             query?: never;
@@ -871,12 +888,40 @@ export interface components {
             /** Bar Entry Ids */
             bar_entry_ids: (number | null)[];
         };
+        /** GoalBookOut */
+        GoalBookOut: {
+            /** Entry Id */
+            entry_id: number;
+            /** Title */
+            title: string;
+            /** Cover Url */
+            cover_url?: string | null;
+        };
         /** GoalIn */
         GoalIn: {
             /** Target Count */
             target_count: number;
             /** Year */
             year: number;
+        };
+        /** GoalMonthOut */
+        GoalMonthOut: {
+            /** Month */
+            month: number;
+            /** Label */
+            label: string;
+            /** Books */
+            books: components["schemas"]["GoalBookOut"][];
+            /** Pages */
+            pages: number;
+            /** Estimated */
+            estimated: boolean;
+            /** Cumulative Books */
+            cumulative_books: number;
+            /** Target Cumulative */
+            target_cumulative?: number | null;
+            /** Future */
+            future: boolean;
         };
         /** GoalOut */
         GoalOut: {
@@ -886,6 +931,22 @@ export interface components {
             year: number;
             /** Target Count */
             target_count: number;
+        };
+        /** GoalPageOut */
+        GoalPageOut: {
+            /** Year */
+            year: number;
+            /** Years */
+            years: number[];
+            /** Is Current */
+            is_current: boolean;
+            goal?: components["schemas"]["GoalOut"] | null;
+            /** Finished Count */
+            finished_count: number;
+            /** Months */
+            months: components["schemas"]["GoalMonthOut"][];
+            /** Review */
+            review: components["schemas"]["StatTileOut"][];
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -2098,6 +2159,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_goals_api_goals_get: {
+        parameters: {
+            query?: {
+                year?: number | null;
+                today?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalPageOut"];
+                };
             };
             /** @description Validation Error */
             422: {

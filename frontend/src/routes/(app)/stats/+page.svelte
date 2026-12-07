@@ -33,16 +33,25 @@
 	<div class="settings-section">
 		<div class="settings-section-title">{data.stats.year} reading goal</div>
 		<div class="settings-list">
-			<div class="settings-row">
+			<a class="settings-row" href="/goals?year={data.stats.year}">
 				<span class="settings-row-label">Finished</span>
 				<span class="settings-row-value">{data.stats.finished_count} / {data.stats.goal.target_count} books</span>
-			</div>
+				<span class="settings-row-chevron"></span>
+			</a>
 		</div>
 	</div>
-{:else if isCurrentYear}
-	<p class="empty-state">You can set a reading goal in settings.</p>
 {:else}
-	<p class="empty-state">No reading goal was set for {data.stats.year}. Finished {data.stats.finished_count} {data.stats.finished_count === 1 ? 'book' : 'books'}.</p>
+	<div class="settings-section">
+		<div class="settings-list">
+			<a class="settings-row" href="/goals?year={data.stats.year}">
+				<span class="settings-row-label">
+					{isCurrentYear ? 'No reading goal yet' : `No goal for ${data.stats.year}`}
+				</span>
+				<span class="settings-row-value">{data.stats.finished_count} {data.stats.finished_count === 1 ? 'book' : 'books'}</span>
+				<span class="settings-row-chevron"></span>
+			</a>
+		</div>
+	</div>
 {/if}
 
 {#if data.stats.tile_groups.overview.length || data.stats.tile_groups.averages.length || data.stats.tile_groups.highlights.length}

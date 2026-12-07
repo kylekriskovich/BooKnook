@@ -117,6 +117,35 @@ class StatsOut(BaseModel):
     tile_groups: StatTileGroupsOut
 
 
+class GoalBookOut(BaseModel):
+    entry_id: int
+    title: str
+    cover_url: Optional[str] = None
+
+
+class GoalMonthOut(BaseModel):
+    month: int
+    label: str
+    books: list[GoalBookOut]
+    pages: int
+    estimated: bool
+    cumulative_books: int
+    # The goal's share up to the end of this month; None without a goal.
+    target_cumulative: Optional[int] = None
+    future: bool
+
+
+class GoalPageOut(BaseModel):
+    year: int
+    years: list[int]
+    is_current: bool
+    goal: Optional[GoalOut] = None
+    finished_count: int
+    months: list[GoalMonthOut]
+    # Year in review, once the year is over.
+    review: list[StatTileOut]
+
+
 class BurndownPointOut(BaseModel):
     date: date
     remaining_percent: int

@@ -9,7 +9,14 @@ from fastapi import HTTPException
 from app import schemas
 from app.domain import pace as pace_domain
 from app.domain.ledger import LedgerDay
-from app.models import get_audiobook_pairings, list_daily_reading, search_library_catalog
+from app.dates import instant_to_local_date
+from app.models import (
+    get_audiobook_pairings,
+    list_daily_reading,
+    list_goal_years,
+    list_tbr_entries_with_books,
+    search_library_catalog,
+)
 
 def _catalog_matches_to_search_results(catalog_matches) -> list[schemas.SearchResultOut]:
     return [
@@ -36,6 +43,22 @@ def _to_book_out(book) -> schemas.BookOut:
         page_count=book.page_count,
         cover_color=book.cover_color,
     )
+
+
+def finished_entries(db_connection, user) -> list[tuple]:
+    """The reader's finished entries with their local finish date."""
+    return [
+        (entry, day)
+        for entry in list_tbr_entries_with_books(db_connection, user.id)
+        if entry.status == "finished" and entry.finished_at
+        and (day := instant_to_local_date(entry.finished_at)) is not None
+    ]
+
+
+def stat_years(db_connection, user, finished: list[tuple], today: date, shown: int) -> list[int]:
+    """Years with a goal or a finished book, plus this year and the one shown; newest first."""
+    years = {today.year, shown, *list_goal_years(db_connection, user.id), *(day.year for _, day in finished)}
+    return sorted(years, reverse=True)
 
 
 def ledger_days(db_connection, user) -> list[LedgerDay]:

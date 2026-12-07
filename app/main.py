@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from app import library_check, migrations
 from app.deps import LoginRequired
 from app.models import get_connection
-from app.routes import account, admin, books, search, settings, shelves, stats
+from app.routes import account, admin, books, goals, search, settings, shelves, stats
 
 # Function Name: _resolve_log_level_name
 # Description: Validates a TBR_LOG_LEVEL value against logging's level names, falling back to
@@ -92,7 +92,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="BooKnook", lifespan=lifespan)
-for _module in (account, admin, books, search, settings, shelves, stats):
+for _module in (account, admin, books, goals, search, settings, shelves, stats):
     app.include_router(_module.router)
 
 

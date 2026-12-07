@@ -2621,3 +2621,57 @@ def test_api_book_detail_estimates_finish_from_the_readers_pace(client):
     finish = next(t for t in tiles if t["label"] == "Estimated Completion")
     # 180 pages left at 20 pages/day (1800 pages in the last 90 days) = 9 days.
     assert finish["value"] == "Dec 16, 2026"
+
+
+def _finished_book(conn, user, title, finished_at, pages=None):
+    book = models.create_book(conn, title=title)
+    entry = models.add_tbr_entry(conn, user.id, book.id)
+    models.set_tbr_entry_status(conn, entry.id, "finished", finished_at)
+    if pages:
+        from app.domain.ledger import LedgerDay
+        day = date.fromisoformat(finished_at[:10])
+        models.replace_daily_reading(conn, entry.id, [LedgerDay(day, pages, 0)])
+    return entry
+
+
+def test_api_goals_breaks_the_year_down_by_month(client):
+    user = _logged_in_client(client)
+    conn = models.get_connection()
+    models.upsert_goal(conn, user.id, 2026, 12)
+    dune = _finished_book(conn, user, "Dune", "2026-02-10T12:00:00+00:00", pages=300)
+    _finished_book(conn, user, "Emma", "2025-11-01T12:00:00+00:00")
+    conn.close()
+
+    body = client.get("/api/goals", params={"today": "2026-03-15"}).json()
+
+    assert (body["year"], body["is_current"], body["finished_count"]) == (2026, True, 1)
+    assert body["years"] == [2026, 2025]
+    feb = body["months"][1]
+    assert feb["books"] == [{"entry_id": dune.id, "title": "Dune", "cover_url": None}]
+    assert (feb["pages"], feb["cumulative_books"], feb["target_cumulative"], feb["future"]) == (300, 1, 2, False)
+    assert body["months"][3]["future"] is True
+    assert body["review"] == []  # the year isn't over
+
+
+def test_api_goals_reviews_a_past_year(client):
+    user = _logged_in_client(client)
+    conn = models.get_connection()
+    _finished_book(conn, user, "Dune", "2025-04-10T12:00:00+00:00", pages=300)
+    conn.close()
+
+    body = client.get("/api/goals", params={"today": "2026-03-15", "year": 2025}).json()
+
+    review = {t["label"]: (t["value"], t.get("sub")) for t in body["review"]}
+    assert body["goal"] is None and body["is_current"] is False
+    assert review["Books finished"] == ("1", None)
+    assert review["Total pages read"] == ("300", None)
+    assert review["Busiest month"] == ("Apr", "300 pages")
+
+
+def test_api_goals_lists_a_year_without_reading_and_skips_its_review(client):
+    _logged_in_client(client)
+
+    body = client.get("/api/goals", params={"today": "2026-03-15", "year": 2020}).json()
+
+    assert body["years"] == [2026, 2020]
+    assert body["review"] == []

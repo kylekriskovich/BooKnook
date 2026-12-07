@@ -11,11 +11,10 @@ from app import cover_color, dates, library_check, reading_calendar, schemas, st
 from app.deps import client_today, get_db, require_user
 from app.models import (
     get_goal,
-    list_goal_years,
     list_tbr_entries_with_books,
     User,
 )
-from app.routes.common import ledger_days, to_goal_out, to_tile_out
+from app.routes.common import finished_entries, ledger_days, stat_years, to_goal_out, to_tile_out
 
 router = APIRouter()
 
@@ -181,19 +180,13 @@ def api_stats(
     current_year = today.year
     year = year or current_year
     goal = get_goal(db_connection, user.id, year)
-    finished = [
-        entry
-        for entry in list_tbr_entries_with_books(db_connection, user.id)
-        if entry.status == "finished" and entry.finished_at
-    ]
-    finished_this_year = [entry for entry in finished if entry.finished_at.startswith(str(year))]
-    years = {current_year, *list_goal_years(db_connection, user.id)}
-    years.update(int(entry.finished_at[:4]) for entry in finished if entry.finished_at[:4].isdigit())
+    all_finished = finished_entries(db_connection, user)
+    finished_this_year = [entry for entry, day in all_finished if day.year == year]
     tile_groups = _stats_tile_groups(db_connection, user, year, finished_this_year)
 
     return schemas.StatsOut(
         year=year,
-        years=sorted(years, reverse=True),
+        years=stat_years(db_connection, user, all_finished, today, year),
         goal=to_goal_out(goal),
         finished_count=len(finished_this_year),
         tile_groups=tile_groups,

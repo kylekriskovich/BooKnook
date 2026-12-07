@@ -251,7 +251,7 @@ Storing the ledger (`daily_reading`) makes the calendar, stats and goal pages si
 ### Phase C: features users asked for (each its own small PR, after A and B)
 | # | Feature | Built from |
 |---|---|---|
-| 10 | **Goals page**: year selector, monthly breakdown (books + pages per month vs the goal's monthly share), year-in-review for archived years | ledger + goals |
+| 10 | (Done.) **Goals page**: year selector, monthly breakdown (books + pages per month vs the goal's monthly share), year-in-review for archived years | ledger + goals |
 | 11 | **Book detail**: replace the burndown with daily pages read plus a projected finish line from your pace; per-edition contribution (ebook / audio / physical); session timeline; **"find your spot": current progress shown as a page in your physical copy** | ledger + pace |
 | 12 | **Stats page**: Time tab (week / month / year / all time) with the weekly tiles; insight tabs for format mix, pace trend and when you read (3.7) | ledger + pace |
 | 13 | **TBR year-end line** and **acquire list sorted by soonest needed** | predictions |
