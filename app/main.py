@@ -103,6 +103,7 @@ FRONTEND_DIST = os.path.join(os.path.dirname(APP_DIR), "frontend-dist")
 COOKIE_NAME = "tbr_user_id"
 SECRET_KEY_ENV = "TBR_SECRET_KEY"
 ADMIN_USERNAME_ENV = "TBR_ADMIN_USERNAME"
+ENVIRONMENT_ENV = "TBR_ENVIRONMENT"
 
 # 30 days — matches Grimmory's own refresh-token lifetime (see app/grimmory_auth.py).
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30
@@ -182,13 +183,18 @@ async def lifespan(app: FastAPI):
             app.mount("/icons", StaticFiles(directory=icons_dir), name="frontend-icons")
         app.add_api_route("/{full_path:path}", spa_fallback, methods=["GET"], include_in_schema=False)
 
-    sync_task = asyncio.create_task(library_check.run_periodic_sync())
+    # TBR_ENVIRONMENT=test marks a non-production instance (e.g. running locally alongside the
+    # real deployment) so its background sync never fires and can't stomp on real reading state.
+    sync_task = None
+    if os.environ.get(ENVIRONMENT_ENV, "live").strip().lower() != "test":
+        sync_task = asyncio.create_task(library_check.run_periodic_sync())
 
     yield
 
-    sync_task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await sync_task
+    if sync_task is not None:
+        sync_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sync_task
 
 
 app = FastAPI(title="BooKnook", lifespan=lifespan)

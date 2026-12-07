@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterable, NoReturn, Optional
 
 import httpx
 from rapidfuzz import fuzz
 
 from app import grimmory_http
+from app.dates import parse_instant
 from app.models import (
     Book,
     LibraryCatalogEntry,
@@ -22,11 +23,14 @@ from app.models import (
     get_connection,
     get_library_settings,
     get_linked_editions_for_ebook,
+    get_tbr_entry,
     get_user,
+    is_session_cache_final,
     list_books,
     list_cached_reading_sessions,
     list_tbr_entries_with_books,
     list_users,
+    mark_session_cache_final,
     remove_tbr_entry,
     replace_library_catalog,
     set_book_cover_url,
@@ -407,14 +411,9 @@ def fetch_reading_sessions_for_book(
     return sessions
 
 # Function Name: get_or_fetch_reading_sessions
-# Description: Serves a book's reading sessions from the local cache when possible, only calling
-#   Grimmory when there's something new to learn. A "finished" entry's cache is authoritative once
-#   populated - Grimmory sessions are only ever created or (out-of-band) deleted, never edited, so
-#   once every session is imported there's nothing left to re-fetch. A "reading"/"wanted" entry (or
-#   a "finished" one with an empty cache - the first view since this caching shipped, or a paired
-#   edition force-finished by _push_paired_edition_finished without its own sessions imported yet)
-#   always live-fetches, upserting the result into the cache as a side effect so it's already warm
-#   by the time the entry finishes.
+# Description: Serves a book's reading sessions from the local cache when possible. A "finished"
+#   entry's cache is only trusted once a live fetch made after the finish has settled marked it final
+#   (a non-empty cache alone may predate the last sessions); everything else live-fetches and upserts.
 # Parameters:
 # - db_connection: Database connection.
 # - entry_id (int): Local TBR entry these sessions cache under.
@@ -435,13 +434,34 @@ def get_or_fetch_reading_sessions(
     access_token: str,
     grimmory_book_id: int,
 ) -> list[dict]:
-    if entry_status == "finished":
-        cached = list_cached_reading_sessions(db_connection, entry_id, book_type)
-        if cached:
-            return cached
+    if entry_status == "finished" and is_session_cache_final(db_connection, entry_id, book_type):
+        return list_cached_reading_sessions(db_connection, entry_id, book_type)
     sessions = fetch_reading_sessions_for_book(base_url, access_token, grimmory_book_id)
     add_cached_reading_sessions(db_connection, entry_id, book_type, sessions)
+    if entry_status == "finished" and _finish_has_settled(db_connection, entry_id):
+        mark_session_cache_final(db_connection, entry_id, book_type)
     return sessions
+
+
+# Devices can push their last sessions to Grimmory after the finish is recorded - don't lock the
+# cache until this long after finished_at.
+SESSION_CACHE_SETTLE_PERIOD = timedelta(days=1)
+
+
+# Function Name: _finish_has_settled
+# Description: Whether an entry's finish is old enough that no more sessions should arrive for it.
+# Parameters:
+# - db_connection: Database connection.
+# - entry_id (int): Local TBR entry id.
+# Returns: True if finished_at is at least SESSION_CACHE_SETTLE_PERIOD ago (bool)
+def _finish_has_settled(db_connection, entry_id: int) -> bool:
+    entry = get_tbr_entry(db_connection, entry_id)
+    finished = parse_instant(entry.finished_at) if entry is not None else None
+    if finished is None:
+        return False
+    if finished.tzinfo is None:
+        finished = finished.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - finished >= SESSION_CACHE_SETTLE_PERIOD
 
 # Function Name: list_own_shelves
 # Description: Fetches the calling user's own Grimmory shelves (never someone else's public ones).
