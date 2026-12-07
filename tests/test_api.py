@@ -12,9 +12,11 @@ from fastapi.testclient import TestClient
 
 from app import migrations
 from app.sources.grimmory.client import GrimmoryError
-from app import hardcover, library_check, main, models
+from app import dates, hardcover, library_check, main, models
 from app.sources.grimmory import api as grimmory_api, auth as grimmory_auth
-from app.main import COOKIE_NAME, app, sign_session_cookie
+from app.deps import COOKIE_NAME, sign_session_cookie
+from app.main import app
+from app.routes import search as search_routes, stats as stats_routes
 from app.metadata import SearchResult
 
 
@@ -55,6 +57,15 @@ def _logged_in_client(client):
     user = _make_user()
     client.cookies.set(COOKIE_NAME, sign_session_cookie(user.id))
     return user
+
+
+@pytest.fixture
+def as_admin(client, monkeypatch):
+    """Signs `client` in as TBR_ADMIN_USERNAME, the only account allowed into /api/admin/*."""
+    monkeypatch.setenv("TBR_ADMIN_USERNAME", "Admin")
+    admin = _make_user("Admin")
+    client.cookies.set(COOKIE_NAME, sign_session_cookie(admin.id))
+    return admin
 
 
 # --- auth ---
@@ -194,7 +205,7 @@ def test_api_home_entry_flags_paired_audiobook_availability(client):
         ],
     )
     # has_paired_audiobook reads linked_editions (not the legacy audiobook_pairings table) -
-    # see app/main.py:_tbr_entries_for_user.
+    # see app/routes/shelves.py:_tbr_entries_for_user.
     models.set_linked_edition(conn, edition_grimmory_id=99, ebook_grimmory_id=1, format="AUDIOBOOK")
     conn.close()
 
@@ -208,12 +219,13 @@ def test_api_home_entry_flags_paired_audiobook_availability(client):
     assert entries["Project Hail Mary"] is False
 
 
-def test_api_home_reflects_manual_match_even_when_fuzzy_match_would_fail(client):
+def test_api_home_reflects_manual_match_even_when_fuzzy_match_would_fail(client, monkeypatch):
     # _tbr_entries_for_user must use resolve_catalog_match (honors manual_match_grimmory_id), not
     # find_catalog_match alone - otherwise a book only owned via manual match never shows as owned
     # on the user's own Home/Shelf pages even though the admin "In Library" view already does.
     _configure_library_check()
     user = _logged_in_client(client)
+    monkeypatch.setenv("TBR_ADMIN_USERNAME", user.name)
     conn = models.get_connection()
     book = models.create_book(conn, title="My Local Title", author="Some Author")
     models.add_tbr_entry(conn, user.id, book.id)
@@ -235,7 +247,7 @@ def test_api_home_reflects_manual_match_even_when_fuzzy_match_would_fail(client)
 
 def test_api_home_finished_shelf_uses_client_today_not_server_utc(client, monkeypatch):
     # Regression test: on Jan 1, the server's UTC clock can still read Dec 31 of the previous year
-    # for a viewer east of UTC (see app/main.py:_resolve_client_today) - the "Finished in {year}"
+    # for a viewer east of UTC (see app/deps.py:resolve_client_today) - the "Finished in {year}"
     # shelf must bucket by the client's year, not a stale UTC one.
     user = _logged_in_client(client)
     conn = models.get_connection()
@@ -243,7 +255,7 @@ def test_api_home_finished_shelf_uses_client_today_not_server_utc(client, monkey
     entry = models.add_tbr_entry(conn, user.id, book.id)
     models.set_tbr_entry_status(conn, entry.id, "finished", "2027-01-01T00:30:00+00:00")
     conn.close()
-    monkeypatch.setattr(main.dates, "today_local", lambda zone=None: date(2026, 12, 31))
+    monkeypatch.setattr(dates, "today_local", lambda zone=None: date(2026, 12, 31))
 
     response = client.get("/api/home", params={"today": "2027-01-01"})
 
@@ -283,7 +295,7 @@ def test_api_shelf_finished_uses_client_today_not_server_utc(client, monkeypatch
     entry = models.add_tbr_entry(conn, user.id, book.id)
     models.set_tbr_entry_status(conn, entry.id, "finished", "2027-01-01T00:30:00+00:00")
     conn.close()
-    monkeypatch.setattr(main.dates, "today_local", lambda zone=None: date(2026, 12, 31))
+    monkeypatch.setattr(dates, "today_local", lambda zone=None: date(2026, 12, 31))
 
     response = client.get("/api/shelf/finished", params={"today": "2027-01-01"})
 
@@ -318,7 +330,7 @@ def test_api_shelf_wanted_includes_predicted_month_from_reading_pace(client):
 
 def test_api_shelf_wanted_predicted_month_uses_book_detail_progress_not_elapsed_guess(client, monkeypatch):
     # reading_progress_percent is only ever written by GET /api/book/{id} (see
-    # main.api_book_detail), so this needs a real login (for a cached access token) rather than
+    # app/routes/books.py's api_book_detail), so this needs a real login (for a cached access token) rather than
     # _logged_in_client's cookie-only shortcut.
     monkeypatch.setattr(
         grimmory_auth, "login", lambda username, password: ("fresh-access", "fake-refresh", 7200)
@@ -379,7 +391,7 @@ def test_api_shelf_wanted_predicted_month_is_none_without_finished_book_history(
 
 def test_api_home_wanted_shelf_omits_predicted_month(client):
     # predicted_month is only ever computed for GET /api/shelf/wanted, not the Home page's shelf
-    # previews - confirms _to_entry_out's default keeps Home's wanted preview marker-free.
+    # previews - confirms to_entry_out's default keeps Home's wanted preview marker-free.
     user = _logged_in_client(client)
     conn = models.get_connection()
     pace_book = models.create_book(conn, title="Pace Setter")
@@ -451,7 +463,7 @@ def test_api_add_to_tbr_downloads_real_cover_even_when_search_gave_a_placeholder
     _logged_in_client(client)
     calls = []
     monkeypatch.setattr(
-        main.library_check, "download_cover_for_book_now", lambda book_id, grimmory_id: calls.append((book_id, grimmory_id))
+        library_check, "download_cover_for_book_now", lambda book_id, grimmory_id: calls.append((book_id, grimmory_id))
     )
 
     response = client.post(
@@ -1359,7 +1371,7 @@ def test_api_book_detail_pages_per_day_uses_client_today_not_server_utc(client, 
 
     # No grimmory_book_id set, so the sessions fetch is skipped entirely — this exercises the
     # no-sessions Pages-per-day fallback path in app/stat_tiles.py.
-    monkeypatch.setattr(main.dates, "today_local", lambda zone=None: date(2020, 1, 1))
+    monkeypatch.setattr(dates, "today_local", lambda zone=None: date(2020, 1, 1))
 
     response = client.get(f"/api/book/{entry.id}", params={"today": "2026-01-10"})
 
@@ -1438,7 +1450,7 @@ def test_api_stats_counts_books_finished_this_year(client):
 
 def test_api_stats_year_uses_client_today_not_server_utc(client, monkeypatch):
     # Regression test: on Jan 1, the server's UTC clock can still read Dec 31 of the previous year
-    # for a viewer east of UTC (see app/main.py:_resolve_client_today) - /api/stats must use the
+    # for a viewer east of UTC (see app/deps.py:resolve_client_today) - /api/stats must use the
     # client-supplied year, not fall back to a stale UTC year.
     user = _logged_in_client(client)
     conn = models.get_connection()
@@ -1446,7 +1458,7 @@ def test_api_stats_year_uses_client_today_not_server_utc(client, monkeypatch):
     entry = models.add_tbr_entry(conn, user.id, book.id)
     models.set_tbr_entry_status(conn, entry.id, "finished", "2027-01-01T00:30:00+00:00")
     conn.close()
-    monkeypatch.setattr(main.dates, "today_local", lambda zone=None: date(2026, 12, 31))
+    monkeypatch.setattr(dates, "today_local", lambda zone=None: date(2026, 12, 31))
 
     response = client.get("/api/stats", params={"today": "2027-01-01"})
 
@@ -1458,7 +1470,7 @@ def test_api_stats_year_uses_client_today_not_server_utc(client, monkeypatch):
 
 def test_api_stats_caches_session_fetches_within_ttl(client, monkeypatch):
     # Session-derived tiles cost a Grimmory API call per finished book (see
-    # main._cached_stats_tile_groups) - a second /api/stats call for the same user+year within
+    # app/routes/stats.py's _cached_stats_tile_groups) - a second /api/stats call for the same user+year within
     # the TTL must reuse the cached result rather than refetch.
     user = _logged_in_client(client)
     conn = models.get_connection()
@@ -1481,7 +1493,7 @@ def test_api_stats_caches_session_fetches_within_ttl(client, monkeypatch):
         ]
 
     monkeypatch.setattr(library_check, "fetch_reading_sessions_for_book", fake_sessions)
-    main._stats_session_cache.clear()
+    stats_routes._stats_session_cache.clear()
 
     first = client.get("/api/stats")
     second = client.get("/api/stats")
@@ -1514,8 +1526,8 @@ def test_api_stats_refetches_sessions_after_ttl_expires(client, monkeypatch):
         ]
 
     monkeypatch.setattr(library_check, "fetch_reading_sessions_for_book", fake_sessions)
-    monkeypatch.setattr(main, "_STATS_SESSION_CACHE_TTL_SECONDS", 0)
-    main._stats_session_cache.clear()
+    monkeypatch.setattr(stats_routes, "_STATS_SESSION_CACHE_TTL_SECONDS", 0)
+    stats_routes._stats_session_cache.clear()
 
     client.get("/api/stats")
     client.get("/api/stats")
@@ -1550,7 +1562,7 @@ def test_api_calendar_month_defaults_to_client_today_not_server_utc(client, monk
     # *previous* month's calendar. Mock the server's UTC "now" into a different month than the
     # client's local today to catch that.
     _logged_in_client(client)
-    monkeypatch.setattr(main.dates, "today_local", lambda zone=None: date(2026, 7, 31))
+    monkeypatch.setattr(dates, "today_local", lambda zone=None: date(2026, 7, 31))
 
     response = client.get("/api/calendar", params={"today": "2026-08-01"})
 
@@ -1561,7 +1573,7 @@ def test_api_calendar_month_defaults_to_client_today_not_server_utc(client, monk
 
 def test_api_calendar_is_today_follows_client_supplied_today(client, monkeypatch):
     _logged_in_client(client)
-    monkeypatch.setattr(main.dates, "today_local", lambda zone=None: date(2026, 8, 20))
+    monkeypatch.setattr(dates, "today_local", lambda zone=None: date(2026, 8, 20))
 
     response = client.get(
         "/api/calendar", params={"month": "2026-08", "today": "2026-08-21"}
@@ -1596,7 +1608,7 @@ def test_api_settings_returns_goal_and_spice_labels(client):
 
 def test_api_settings_goal_year_uses_client_today_not_server_utc(client, monkeypatch):
     _logged_in_client(client)
-    monkeypatch.setattr(main.dates, "today_local", lambda zone=None: date(2026, 12, 31))
+    monkeypatch.setattr(dates, "today_local", lambda zone=None: date(2026, 12, 31))
 
     response = client.get("/api/settings", params={"today": "2027-01-01"})
 
@@ -1896,8 +1908,7 @@ def test_api_search_uses_hardcover_when_configured(client, monkeypatch):
     conn = models.get_connection()
     models.set_hardcover_api_key(conn, "test-key")
     conn.close()
-    monkeypatch.setattr(
-        main,
+    monkeypatch.setattr(search_routes,
         "search_hardcover",
         lambda q, key: [SearchResult(title="Dune (Hardcover)", author="Frank Herbert", isbn="123", cover_url=None)],
     )
@@ -1919,7 +1930,7 @@ def test_api_search_shows_fallback_error_on_hardcover_failure(client, monkeypatc
     def fail(q, key):
         raise hardcover.HardcoverSearchError("boom")
 
-    monkeypatch.setattr(main, "search_hardcover", fail)
+    monkeypatch.setattr(search_routes, "search_hardcover", fail)
 
     response = client.get("/api/search", params={"q": "dune"})
 
@@ -1931,8 +1942,7 @@ def test_api_search_shows_fallback_error_on_hardcover_failure(client, monkeypatc
 
 def test_api_search_more_returns_open_library_results(client, monkeypatch):
     _logged_in_client(client)
-    monkeypatch.setattr(
-        main,
+    monkeypatch.setattr(search_routes,
         "search_books",
         lambda q: [SearchResult(title="Dune (Open Library)", author="Frank Herbert", isbn="123", cover_url=None)],
     )
@@ -1949,7 +1959,7 @@ def test_api_search_handles_upstream_failure(client, monkeypatch):
     def raise_error(q):
         raise httpx.HTTPError("boom")
 
-    monkeypatch.setattr(main, "search_books", raise_error)
+    monkeypatch.setattr(search_routes, "search_books", raise_error)
 
     response = client.get("/api/search", params={"q": "dune"})
 
@@ -1979,7 +1989,7 @@ def test_api_set_view_preference_rejects_invalid_value(client):
 # --- admin (no in-app auth, matching the HTML routes' posture) ---
 
 
-def test_api_admin_shows_aggregate_entries_without_login(client):
+def test_api_admin_shows_aggregate_entries_from_every_user(client, as_admin):
     user = _make_user("Bob")
     conn = models.get_connection()
     book = models.create_book(conn, title="Dune")
@@ -1994,7 +2004,7 @@ def test_api_admin_shows_aggregate_entries_without_login(client):
     assert body["needed_entries"][0]["wanted_by"] == ["Bob"]
 
 
-def test_api_admin_needed_entry_exposes_book_id(client):
+def test_api_admin_needed_entry_exposes_book_id(client, as_admin):
     user = _make_user("Bob")
     conn = models.get_connection()
     book = models.create_book(conn, title="Dune")
@@ -2012,7 +2022,7 @@ def _configure_library_check():
     conn.close()
 
 
-def test_api_admin_manual_match_moves_entry_to_owned_using_book_fields(client):
+def test_api_admin_manual_match_moves_entry_to_owned_using_book_fields(client, as_admin):
     _configure_library_check()
     user = _make_user("Bob")
     conn = models.get_connection()
@@ -2041,7 +2051,7 @@ def test_api_admin_manual_match_moves_entry_to_owned_using_book_fields(client):
     assert owned["grimmory_id"] == 42
 
 
-def test_api_admin_splits_audiobooks_into_their_own_list(client):
+def test_api_admin_splits_audiobooks_into_their_own_list(client, as_admin):
     _configure_library_check()
     conn = models.get_connection()
     models.replace_library_catalog(
@@ -2065,7 +2075,7 @@ def test_api_admin_splits_audiobooks_into_their_own_list(client):
     assert [row["title"] for row in body["audiobook_entries"]] == ["Dune (Audiobook)"]
 
 
-def test_api_admin_pair_audiobook_sets_paired_ebook_title(client):
+def test_api_admin_pair_audiobook_sets_paired_ebook_title(client, as_admin):
     _configure_library_check()
     conn = models.get_connection()
     models.replace_library_catalog(
@@ -2090,7 +2100,7 @@ def test_api_admin_pair_audiobook_sets_paired_ebook_title(client):
     assert body["audiobook_entries"][0]["paired_ebook_title"] == "Dune"
 
 
-def test_api_admin_pair_audiobook_unpair_clears_it(client):
+def test_api_admin_pair_audiobook_unpair_clears_it(client, as_admin):
     _configure_library_check()
     conn = models.get_connection()
     models.replace_library_catalog(
@@ -2116,7 +2126,7 @@ def test_api_admin_pair_audiobook_unpair_clears_it(client):
     assert body["audiobook_entries"][0]["paired_ebook_title"] is None
 
 
-def test_api_admin_pair_audiobook_dual_writes_linked_editions(client):
+def test_api_admin_pair_audiobook_dual_writes_linked_editions(client, as_admin):
     # DESIGN-multi-edition-refactor.md Phase 1: linked_editions must be kept in sync with
     # audiobook_pairings for the whole transition window, not just backfilled once at migration
     # time - see the dual-write in api_admin_pair_audiobook.
@@ -2154,7 +2164,7 @@ def test_api_admin_pair_audiobook_dual_writes_linked_editions(client):
     conn.close()
 
 
-def test_api_admin_pair_audiobook_422s_and_leaves_no_partial_write_on_conflict(client):
+def test_api_admin_pair_audiobook_422s_and_leaves_no_partial_write_on_conflict(client, as_admin):
     # linked_editions' UNIQUE(ebook_grimmory_id, format) rejects a second audiobook paired to an
     # ebook that already has one - api_admin_pair_audiobook must surface that as a 422 and must
     # not have already written audiobook_pairings by the time it does (see the dual-write order).
@@ -2225,7 +2235,7 @@ def test_baseline_migration_reconciles_legacy_duplicate_audiobook_pairings(tmp_p
     conn.close()
 
 
-def test_api_admin_pair_audiobook_404s_for_non_audiobook_id(client):
+def test_api_admin_pair_audiobook_404s_for_non_audiobook_id(client, as_admin):
     _configure_library_check()
     conn = models.get_connection()
     models.replace_library_catalog(
@@ -2241,7 +2251,7 @@ def test_api_admin_pair_audiobook_404s_for_non_audiobook_id(client):
     assert response.status_code == 404
 
 
-def test_api_admin_pair_audiobook_404s_for_unknown_ebook_id(client):
+def test_api_admin_pair_audiobook_404s_for_unknown_ebook_id(client, as_admin):
     _configure_library_check()
     conn = models.get_connection()
     models.replace_library_catalog(
@@ -2258,7 +2268,7 @@ def test_api_admin_pair_audiobook_404s_for_unknown_ebook_id(client):
     assert response.status_code == 404
 
 
-def test_api_admin_pair_audiobook_422s_when_pairing_to_another_audiobook(client):
+def test_api_admin_pair_audiobook_422s_when_pairing_to_another_audiobook(client, as_admin):
     _configure_library_check()
     conn = models.get_connection()
     models.replace_library_catalog(
@@ -2281,7 +2291,7 @@ def test_api_admin_pair_audiobook_422s_when_pairing_to_another_audiobook(client)
     assert response.status_code == 422
 
 
-def test_api_admin_library_search_excludes_audiobooks_when_requested(client):
+def test_api_admin_library_search_excludes_audiobooks_when_requested(client, as_admin):
     conn = models.get_connection()
     models.replace_library_catalog(
         conn,
@@ -2304,7 +2314,7 @@ def test_api_admin_library_search_excludes_audiobooks_when_requested(client):
     assert [r["title"] for r in response.json()["results"]] == ["Dune"]
 
 
-def test_api_admin_library_search_excludes_already_paired_ebooks_when_pairing(client):
+def test_api_admin_library_search_excludes_already_paired_ebooks_when_pairing(client, as_admin):
     conn = models.get_connection()
     models.replace_library_catalog(
         conn,
@@ -2333,7 +2343,7 @@ def test_api_admin_library_search_excludes_already_paired_ebooks_when_pairing(cl
     assert [r["title"] for r in response.json()["results"]] == ["Dune (Illustrated)"]
 
 
-def test_api_admin_library_search_does_not_exclude_paired_ebooks_for_the_general_match_picker(client):
+def test_api_admin_library_search_does_not_exclude_paired_ebooks_for_the_general_match_picker(client, as_admin):
     # Without exclude_audiobooks (the general needed->owned Match flow), an already-paired ebook
     # must still be selectable - the "don't suggest re-pairing" rule is specific to the audiobook
     # picker's mode.
@@ -2355,7 +2365,7 @@ def test_api_admin_library_search_does_not_exclude_paired_ebooks_for_the_general
     assert [r["title"] for r in response.json()["results"]] == ["Dune"]
 
 
-def test_api_admin_match_rejects_duplicate_manual_match_target(client):
+def test_api_admin_match_rejects_duplicate_manual_match_target(client, as_admin):
     conn = models.get_connection()
     book_a = models.create_book(conn, title="Book A")
     book_b = models.create_book(conn, title="Book B")
@@ -2373,7 +2383,7 @@ def test_api_admin_match_rejects_duplicate_manual_match_target(client):
     conn.close()
 
 
-def test_api_admin_match_rejects_audiobook_target(client):
+def test_api_admin_match_rejects_audiobook_target(client, as_admin):
     # Manually matching an ebook entry to an audiobook catalog row would make api_book_detail
     # surface the audiobook's Grimmory sessions as the book's own reading sessions - use the
     # dedicated audiobook pairing screen instead.
@@ -2397,7 +2407,7 @@ def test_api_admin_match_rejects_audiobook_target(client):
     conn.close()
 
 
-def test_api_admin_match_rejects_duplicate_auto_match_target(client):
+def test_api_admin_match_rejects_duplicate_auto_match_target(client, as_admin):
     conn = models.get_connection()
     auto_matched = models.create_book(conn, title="Dune", author="Frank Herbert")
     models.set_book_grimmory_id(conn, auto_matched.id, 42)
@@ -2413,7 +2423,7 @@ def test_api_admin_match_rejects_duplicate_auto_match_target(client):
     conn.close()
 
 
-def test_api_admin_unmatch_clears_pin_and_falls_back_to_auto_match(client):
+def test_api_admin_unmatch_clears_pin_and_falls_back_to_auto_match(client, as_admin):
     _configure_library_check()
     conn = models.get_connection()
     book = models.create_book(conn, title="Dune", author="Frank Herbert")
@@ -2436,7 +2446,7 @@ def test_api_admin_unmatch_clears_pin_and_falls_back_to_auto_match(client):
     assert updated.grimmory_book_id == 42  # still owned via the fuzzy auto-match
 
 
-def test_api_admin_unmatch_clears_grimmory_id_when_no_auto_match_either(client):
+def test_api_admin_unmatch_clears_grimmory_id_when_no_auto_match_either(client, as_admin):
     _configure_library_check()
     conn = models.get_connection()
     book = models.create_book(conn, title="My Local Title", author="Some Author")
@@ -2460,12 +2470,12 @@ def test_api_admin_unmatch_clears_grimmory_id_when_no_auto_match_either(client):
     assert updated.grimmory_book_id is None
 
 
-def test_api_admin_match_unknown_book_404s(client):
+def test_api_admin_match_unknown_book_404s(client, as_admin):
     response = client.post("/api/admin/books/999999/match", json={"grimmory_id": 42})
     assert response.status_code == 404
 
 
-def test_api_admin_library_search_works_without_login(client):
+def test_api_admin_library_search_finds_catalog_books(client, as_admin):
     conn = models.get_connection()
     models.replace_library_catalog(
         conn,
@@ -2481,7 +2491,7 @@ def test_api_admin_library_search_works_without_login(client):
     assert response.json()["results"][0]["title"] == "Dune"
 
 
-def test_api_admin_settings_never_leaks_stored_passwords(client):
+def test_api_admin_settings_never_leaks_stored_passwords(client, as_admin):
     conn = models.get_connection()
     models.set_service_account(conn, username="tbr-sync", password="hunter2")
     models.set_hardcover_api_key(conn, "secret-key")
@@ -2497,7 +2507,7 @@ def test_api_admin_settings_never_leaks_stored_passwords(client):
     assert "secret-key" not in response.text
 
 
-def test_api_admin_settings_save_blank_password_keeps_existing_password(client):
+def test_api_admin_settings_save_blank_password_keeps_existing_password(client, as_admin):
     conn = models.get_connection()
     models.set_service_account(conn, username="tbr-sync", password="hunter2")
     conn.close()
@@ -2531,7 +2541,65 @@ def test_api_login_runs_reading_status_sync_with_the_fresh_token(client, monkeyp
     assert synced == ["fresh-access"]
 
 
-def test_api_admin_settings_rejects_non_positive_sync_interval(client):
+def test_api_admin_settings_rejects_non_positive_sync_interval(client, as_admin):
     response = client.post("/api/admin/settings", json={"username": "svc", "sync_interval_minutes": 0})
 
     assert response.status_code == 422
+
+
+def test_api_admin_requires_a_session(client):
+    assert client.get("/api/admin").status_code == 401
+    assert client.get("/api/admin/settings").status_code == 401
+
+
+def test_api_admin_refuses_non_admin_users(client, monkeypatch):
+    monkeypatch.setenv("TBR_ADMIN_USERNAME", "Admin")
+    _logged_in_client(client)  # Alice
+
+    assert client.get("/api/admin").status_code == 403
+    assert client.post("/api/admin/settings", json={"username": "x"}).status_code == 403
+    assert client.post("/api/admin/library-sync").status_code == 403
+
+
+def test_api_admin_refuses_everyone_when_no_admin_is_configured(client, monkeypatch):
+    monkeypatch.delenv("TBR_ADMIN_USERNAME", raising=False)
+    _logged_in_client(client)
+
+    assert client.get("/api/admin").status_code == 403
+
+
+@pytest.mark.parametrize(
+    "body,message",
+    [
+        ({"start_page": 10, "end_page": 10}, "End page must be after the start page"),
+        ({"start_page": -1, "end_page": 5}, "Start page can't be negative"),
+        ({"end_time": "2026-01-01T09:00:00Z"}, "End time must be after the start time"),
+        ({"start_time": "not a time"}, "Start and end times must be valid times"),
+    ],
+)
+def test_api_physical_session_validation_messages_are_readable(client, body, message):
+    user = _logged_in_client(client)
+    conn = models.get_connection()
+    book = models.create_book(conn, title="Dune")
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    conn.close()
+    payload = {"start_time": "2026-01-01T10:00:00Z", "end_time": "2026-01-01T11:00:00Z",
+               "start_page": 0, "end_page": 20, **body}
+
+    response = client.post(f"/api/tbr/{entry.id}/physical-sessions", json=payload)
+
+    assert response.status_code == 422
+    assert message in response.json()["detail"][0]["msg"]
+
+
+def test_api_tbr_routes_404_for_someone_elses_entry(client):
+    conn = models.get_connection()
+    bob = models.get_or_create_user(conn, "Bob")
+    book = models.create_book(conn, title="Dune")
+    entry = models.add_tbr_entry(conn, bob.id, book.id, status="reading")
+    conn.close()
+    _logged_in_client(client)  # Alice
+
+    assert client.get(f"/api/tbr/{entry.id}/sessions").status_code == 404
+    assert client.post(f"/api/tbr/{entry.id}/physical", json={"owns_physical": True}).status_code == 404
+    assert client.get(f"/api/tbr/{entry.id}/physical-sessions").status_code == 404

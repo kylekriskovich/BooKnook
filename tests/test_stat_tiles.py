@@ -316,7 +316,7 @@ def test_estimated_completion_present_with_pace_and_remaining_progress():
 
 def test_estimated_completion_uses_client_supplied_today_not_server_default(monkeypatch):
     # Regression test: the server's default "today" can lag a viewer's actual local day by up to
-    # many hours (see app/main.py:_resolve_client_today) - the estimate must be computed from the
+    # many hours (see app/routes/common.py:resolve_client_today) - the estimate must be computed from the
     # caller's own `today`, not whatever today_local() says.
     monkeypatch.setattr(stat_tiles, "today_local", lambda zone=None: dt.date(2020, 1, 1))
     entry = _entry(status="reading")

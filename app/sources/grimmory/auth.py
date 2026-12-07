@@ -29,7 +29,7 @@ _refresh_locks: "defaultdict[int, threading.Lock]" = defaultdict(threading.Lock)
 
 # Function Name: refresh_lock
 # Description: The same per-user lock get_valid_access_token uses internally, exposed so callers
-#   writing a refresh/access token directly (see app/main.py) can hold it too. Not reentrant.
+#   writing a refresh/access token directly (see app/sources/grimmory/source.py) can hold it too. Not reentrant.
 # Parameters:
 # - user_id (int): Local user id to lock.
 # Returns: threading.Lock

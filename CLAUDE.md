@@ -41,7 +41,7 @@ npm run dev          # http://localhost:5173
 npm run check         # svelte-check + TypeScript
 npm run generate-api   # regenerate src/lib/api/schema.d.ts from the backend's live OpenAPI schema
                         # (needs the backend running on :8000) — re-run after touching
-                        # app/schemas.py or the /api/* routes in app/main.py
+                        # app/schemas.py or the /api/* routes in app/routes/
 npm run build          # static SPA output in frontend/build/ (adapter-static)
 
 # Docker (production-shaped; builds the frontend in a Node stage). Secrets (TBR_SECRET_KEY,
@@ -63,14 +63,17 @@ once at import in `app/dates.py` — restart after changing), `TBR_LOG_LEVEL`, `
 
 ### Backend (`app/`)
 
-- **`main.py`** — the entire route table (one file, no routers/blueprints): every `/api/*` JSON
-  route, session-cookie signing/verification, the two auth dependencies (`require_user` — 401 via a
-  raised `_LoginRequired` exception + handler; `get_current_user` — returns `None` instead), and
-  `spa_fallback`, which serves the built SvelteKit app for everything that isn't `/api/*`,
+- **`main.py`** — creates the app, includes one `APIRouter` per file in `routes/`, runs
+  migrations in `lifespan()` and serves `spa_fallback`, which serves the built SvelteKit app for everything that isn't `/api/*`,
   `/covers/*`, or `/health`. `spa_fallback` and the `/covers` StaticFiles mount are registered from
   inside `lifespan()`, not as module-level decorators — see that function's comment for why the
   ordering matters (a module-level `/{full_path:path}` route would register *before* `/covers` and
   shadow every cover-image request).
+- **`routes/`** — the `/api/*` JSON routes, one module per area (`account`, `shelves`, `books`,
+  `stats`, `settings`, `search`, `admin`); helpers shared by more than one live in `common.py`.
+- **`deps.py`** — request dependencies: `get_db`, session-cookie signing/verification,
+  `require_user` (401 via a raised `LoginRequired` + handler in `main.py`), `get_current_user`
+  (returns `None` instead) and `require_admin` (403 unless the user is `TBR_ADMIN_USERNAME`).
 - **`schemas.py`** — Pydantic request/response models for the API, mirroring the dataclasses in
   `models.py`. Secrets (`grimmory_refresh_token`, stored passwords/API keys) are never included in
   any response — settings endpoints only ever expose whether a secret is set
@@ -116,7 +119,7 @@ SvelteKit, `adapter-static` in SPA mode (`ssr = false` in the root `+layout.ts`,
 'index.html'` in `vite.config.ts`) — every route is client-rendered, since the production build has
 no Node server behind it, only FastAPI serving static files. Route groups: `(auth)/login` is the
 only ungated page; `(app)/*` requires a session (its `+layout.ts` redirects to `/login` otherwise);
-`admin/*` is intentionally ungated in-app too (see below) but still shares the same chrome. Typed
+`admin/*` additionally requires `is_admin` (its `+layout.ts` redirects everyone else to `/`). Typed
 API access goes through `src/lib/api/client.ts` (`openapi-fetch` + generated `schema.d.ts`) — never
 hand-write a `fetch` call to `/api/*`, regenerate the schema instead if a type is missing. Several
 pages replicate the old app's CSS-only view toggles (`app.css`'s `#view-spine:checked ~ ...`
@@ -136,13 +139,12 @@ state pick one — see `(app)/+layout.svelte` and `CalendarSection.svelte`.
 Both use `GRIMMORY_BASE_URL`. Deployment-wide configuration lives in the key/value `settings`
 table (`models.get_setting`/`set_settings`), not in per-feature tables.
 
-### `/admin` and `/admin/settings` have no in-app authorization
+### `/admin` is for `TBR_ADMIN_USERNAME` only
 
-Every admin route comment says "gated at the reverse proxy" — access control is expected to happen
-at the Nginx Proxy Manager layer (Access List / Basic Auth on that path), not in this codebase.
-This carries through to the frontend too: the `admin/` route group's `+layout.ts` never redirects
-unauthenticated visitors away, unlike `(app)/*`. Don't add in-app auth there unless asked; it's an
-intentional gap, not an oversight.
+`routes/admin.py`'s router depends on `require_admin`, so every `/api/admin/*` call needs a session
+whose username equals `TBR_ADMIN_USERNAME` (401 without a session, 403 otherwise; if the variable is
+unset nobody is admin). Tests sign in as the admin with the `as_admin` fixture in
+`tests/test_api.py`. A reverse-proxy rule on `/admin` is still fine as a second layer.
 
 ### Data provenance convention
 

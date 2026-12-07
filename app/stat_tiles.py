@@ -160,7 +160,7 @@ def build_book_tiles(
     """Session-dependent tiles for one book (GET /book/{entry_id}) - only meaningful given a
     single book's own reading-session log, not aggregatable across many books. `today` defaults to
     the deployment's local timezone for callers with no client-local date to pass (see
-    app/main.py:_resolve_client_today). `is_audiobook` picks "Listening" vs "Reading" labels and
+    app/routes/common.py:resolve_client_today). `is_audiobook` picks "Listening" vs "Reading" labels and
     must be passed explicitly - an entry's book is always the ebook, so `sessions` may belong to
     either it or a paired audiobook."""
     today = today or today_local(zone)
@@ -298,7 +298,7 @@ def _reading_head_start_days(
     """Estimated days before the wanted queue can start: sum, across every currently-`reading`
     book, of its own estimated remaining pages (floored at 0) / pace. Remaining pages come from a
     real tracked percent-complete when the caller has one (progress_by_entry_id - see
-    app/main.py's cheap, local-only cached-session lookup, no live Grimmory fetch), which needs no
+    app/routes/stats.py's cheap, local-only cached-session lookup, no live Grimmory fetch), which needs no
     guessing; otherwise falls back to page_count - pace * days elapsed since started_at. A book
     missing page_count (and, on the fallback path, started_at), or an audiobook, contributes 0
     rather than blocking the whole estimate - the queue then simply starts as if that one book

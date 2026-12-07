@@ -32,7 +32,7 @@ cloning is the easiest way to grab both).
    |---|---|---|
    | `GRIMMORY_BASE_URL` | Yes | Base URL of your Grimmory instance, e.g. `https://library.example.com` |
    | `TBR_SECRET_KEY` | Yes | Random key used to sign session cookies. Generate one: `openssl rand -hex 32` |
-   | `TBR_ADMIN_USERNAME` | Yes | Grimmory username of the app admin — their account gets an "Admin" shortcut in the nav. UI convenience only; it does **not** gate the `/admin` pages themselves (see below). |
+   | `TBR_ADMIN_USERNAME` | Yes | Grimmory username of the app admin. Only this account can open `/admin` and `/admin/settings`; if it's unset, nobody can. |
    | `TBR_PORT` | No (default `8011`) | Host port to publish the app on. |
    | `TBR_LOG_LEVEL` | No (default `INFO`) | Log level, including every Grimmory API call/response (method, URL, status, timing). Set to `WARNING` to only see failures. |
 
@@ -96,10 +96,9 @@ Anyone who then runs `docker compose up -d --build` picks up that release.
 
 ### Securing `/admin`
 
-`/admin` and `/admin/settings` have **no built-in authentication** — they're meant to be gated at
-your reverse proxy (an Access List rule, Basic Auth, etc. — e.g. in Nginx Proxy Manager, Caddy, or
-Traefik) before the app is reachable beyond your own network. Don't expose `/admin*` publicly
-without adding that yourself.
+`/admin` and `/admin/settings` only open for the account named in `TBR_ADMIN_USERNAME`; everyone
+else is sent back to the home page and the `/api/admin/*` calls answer 403. A reverse-proxy rule on
+`/admin*` (Access List, Basic Auth) still works as an extra layer if you already have one.
 
 From `/admin/settings` you can optionally configure:
 

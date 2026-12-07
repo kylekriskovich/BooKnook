@@ -377,7 +377,7 @@ def _sync_book_metadata(db_connection, book_id: int, entry_id: int, book: dict) 
     primary_file = book.get("primaryFile") or {}
     set_book_format(db_connection, book_id, primary_file.get("bookType"))
     # Grimmory never populates session progress deltas for audiobooks - this comes from its
-    # separate progress-update endpoint instead, used as a fallback in app/main.py:api_book_detail.
+    # separate progress-update endpoint instead, used as a fallback in app/routes/books.py:api_book_detail.
     audiobook_progress = book.get("audiobookProgress") or {}
     set_tbr_entry_audiobook_progress_percent(db_connection, entry_id, audiobook_progress.get("percentage"))
 

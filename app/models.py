@@ -817,7 +817,7 @@ def mark_session_cache_final(db_connection: sqlite3.Connection, entry_id: int, b
 #   start instead of their own. Each burst collapses into its latest-ending row (duration_seconds
 #   and progress_delta summed across the group - preserves total time exactly, only reduces row
 #   count), the rest hard-deleted. Manual/explicit only, never run automatically as part of
-#   import - see app/main.py's api_group_duplicate_sessions for why this is restricted to
+#   import - see app/routes/books.py's api_group_duplicate_sessions for why this is restricted to
 #   "finished" entries only.
 # Parameters:
 # - db_connection: Database connection.

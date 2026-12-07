@@ -51,9 +51,7 @@
 	);
 	// Only offered once a book is finished (a still-"reading" one can have a burst split across
 	// multiple live fetches, so merging mid-stream risks collapsing an incomplete stretch) and only
-	// to the admin - same UI-shortcut convention as everywhere else is_admin is checked (see
-	// app/main.py:_is_admin's docstring); this is a visibility hint, not real access control, since
-	// the endpoint itself has no admin check either.
+	// to the admin. A visibility hint only: the group endpoint itself is open to the entry's owner.
 	let canGroup = $derived(entry.status === 'finished' && hasBursts && auth.user?.is_admin);
 
 	async function confirmGroup() {

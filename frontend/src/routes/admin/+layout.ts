@@ -1,8 +1,9 @@
+import { redirect } from '@sveltejs/kit';
 import { auth } from '$lib/stores/auth.svelte';
 
-// /admin* has no in-app auth, gated at the reverse proxy instead — same posture as GET /admin in
-// app/main.py. Unlike (app)/+layout.ts this never redirects; it just opportunistically loads the
-// session (if any) so AppChrome can decide whether to show the nav/account-sheet.
+// Mirrors require_admin in app/deps.py: only TBR_ADMIN_USERNAME may open /admin.
 export const load = async () => {
-	if (auth.user === undefined) await auth.refresh();
+	const user = auth.user === undefined ? await auth.refresh() : auth.user;
+	if (!user) redirect(307, '/login');
+	if (!user.is_admin) redirect(307, '/');
 };

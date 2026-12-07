@@ -1,4 +1,4 @@
-"""Pydantic response models for the JSON API (see the /api/* routes in app/main.py).
+"""Pydantic response models for the JSON API (see the /api/* routes in app/routes/).
 
 Mirrors the dataclasses in app/models.py and the ad hoc dicts stat_tiles/reading_calendar return,
 giving them a stable typed shape for the frontend. Secrets (grimmory_refresh_token, stored
@@ -7,9 +7,11 @@ passwords/API keys) are never included — settings responses only ever expose w
 from __future__ import annotations
 
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from app import dates
 
 
 class MeOut(BaseModel):
@@ -65,7 +67,7 @@ class SessionLogEntryOut(BaseModel):
     physical (end_page - start_page), an estimate from progress_delta * book.page_count for ebook
     (same method as stat_tiles.session_page_delta), and always None for audiobook - Grimmory
     never tracks audiobook position in pages."""
-    source: str  # "ebook" | "audiobook" | "physical"
+    source: Literal["ebook", "audiobook", "physical"]
     id: int
     start_time: str
     end_time: Optional[str] = None
@@ -337,7 +339,7 @@ class TBRPhysicalPageCountIn(BaseModel):
     # None clears it - unlike the secret-settings "blank means unchanged" convention elsewhere,
     # this field has no other way to signal "I know it and it's actually unset" vs "leave it alone",
     # so this endpoint always overwrites with whatever's sent, no leave-unchanged semantics.
-    physical_page_count: Optional[int] = None
+    physical_page_count: Optional[int] = Field(None, gt=0)
 
 
 class PhysicalReadingSessionIn(BaseModel):
@@ -345,6 +347,19 @@ class PhysicalReadingSessionIn(BaseModel):
     end_time: str
     start_page: int
     end_page: int
+
+    @model_validator(mode="after")
+    def _check_order(self) -> "PhysicalReadingSessionIn":
+        start, end = dates.parse_instant(self.start_time), dates.parse_instant(self.end_time)
+        if start is None or end is None:
+            raise ValueError("Start and end times must be valid times")
+        if end <= start:
+            raise ValueError("End time must be after the start time")
+        if self.start_page < 0:
+            raise ValueError("Start page can't be negative")
+        if self.end_page <= self.start_page:
+            raise ValueError("End page must be after the start page")
+        return self
 
 
 class ReorderIn(BaseModel):
@@ -355,11 +370,11 @@ class ReorderIn(BaseModel):
 
 
 class ViewPreferenceIn(BaseModel):
-    view: str
+    view: Literal["spine", "cover"]
 
 
 class CalendarViewPreferenceIn(BaseModel):
-    view: str
+    view: Literal["grid", "list"]
 
 
 class ServiceAccountIn(BaseModel):

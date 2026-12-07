@@ -1,5 +1,6 @@
 import { api, unwrap } from '$lib/api/client';
 import type { components } from '$lib/api/schema';
+import { localDateString } from '$lib/utils/dates';
 
 type TBREntry = components['schemas']['TBREntryOut'];
 
@@ -10,6 +11,11 @@ type TBREntry = components['schemas']['TBREntryOut'];
  * alone (see ShelfList.svelte's handleFinalize).
  */
 export async function persistWantedOrder(entryIds: number[]): Promise<TBREntry[]> {
-	const data = unwrap(await api.POST('/api/shelf/wanted/reorder', { body: { entry_ids: entryIds } }));
+	const data = unwrap(
+		await api.POST('/api/shelf/wanted/reorder', {
+			params: { query: { today: localDateString(new Date()) } },
+			body: { entry_ids: entryIds }
+		})
+	);
 	return data.entries;
 }
