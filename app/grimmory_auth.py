@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 import threading
@@ -13,10 +12,7 @@ from collections import defaultdict
 from datetime import date
 from typing import Optional
 
-import httpx
-
-from app import grimmory_http
-from app.library_check import LOGIN_PATH, LibraryCheckUnavailable, raise_for_grimmory_error
+from app.sources.grimmory.client import LOGIN_PATH, GrimmoryClient, GrimmoryError
 from app.models import User, get_grimmory_admin_settings, get_user, set_grimmory_refresh_token
 
 logger = logging.getLogger(__name__)
@@ -101,45 +97,15 @@ def evict_access_token(access_token: str) -> None:
 
 # Function Name: evict_on_rejection
 # Description: Evicts access_token if exc is a Grimmory auth rejection (401/403) - the
-#   "should I evict" check repeated in every except LibraryCheckUnavailable block that has an
+#   "should I evict" check repeated in every except GrimmoryError block that has an
 #   access_token in hand.
 # Parameters:
 # - access_token (str): The access token that was in use when exc was raised.
-# - exc (LibraryCheckUnavailable): The caught exception.
+# - exc (GrimmoryError): The caught exception.
 # Returns: None
-def evict_on_rejection(access_token: str, exc: LibraryCheckUnavailable) -> None:
+def evict_on_rejection(access_token: str, exc: GrimmoryError) -> None:
     if exc.is_auth_rejection:
         evict_access_token(access_token)
-
-
-# TEMPORARY diagnostic for the 2026-08-21 force-logout investigation - lets logs confirm which
-# refresh token was written/read by which code path. Remove once the root cause is confirmed.
-
-
-# Function Name: _token_fingerprint
-# Description: Short, non-reversible identifier for a refresh token, safe to log.
-# Parameters:
-# - token (Optional[str]): Refresh token value, or None.
-# Returns: 12-char hex fingerprint (str), or "none" if token is falsy.
-def _token_fingerprint(token: Optional[str]) -> str:
-    if not token:
-        return "none"
-    return hashlib.sha256(token.encode()).hexdigest()[:12]
-
-
-# Function Name: log_token_write
-# Description: Logs a fingerprint of a refresh token every time one is written to the DB, tagged
-#   with which code path wrote it and for which local user.
-# Parameters:
-# - user_id (int): Local user id the token belongs to.
-# - token (Optional[str]): The refresh token being written (None when clearing a rejected one).
-# - source (str): Which code path performed the write, e.g. "api_login".
-# Returns: None
-def log_token_write(user_id: int, token: Optional[str], source: str) -> None:
-    logger.info(
-        "Grimmory refresh token WRITE user_id=%s source=%s fingerprint=%s",
-        user_id, source, _token_fingerprint(token),
-    )
 
 
 class GrimmoryLoginError(Exception):
@@ -161,24 +127,14 @@ def login(username: str, password: str) -> tuple[str, str, Optional[int]]:
     base_url = os.environ.get(GRIMMORY_BASE_URL_ENV)
     if not base_url:
         raise GrimmoryLoginError("Grimmory login is not configured")
-
-    url = f"{base_url.rstrip('/')}{LOGIN_PATH}"
-    start = time.monotonic()
     try:
-        response = httpx.post(
-            url, json={"username": username, "password": password}, timeout=10.0
-        )
-    except httpx.HTTPError as exc:
-        logger.warning("Grimmory login request failed for user %r: %s", username, exc)
+        body = GrimmoryClient(base_url).post(
+            LOGIN_PATH, action=f"login for user {username!r}", json={"username": username, "password": password}
+        ).json()
+    except GrimmoryError as exc:
+        if exc.status_code in INVALID_CREDENTIALS_STATUSES:
+            raise GrimmoryLoginError("Invalid username or password") from exc
         raise GrimmoryLoginError("Couldn't reach Grimmory — try again shortly") from exc
-    grimmory_http.log_call("POST", url, response, time.monotonic() - start)
-
-    if response.status_code in INVALID_CREDENTIALS_STATUSES:
-        raise GrimmoryLoginError("Invalid username or password")
-    if response.status_code >= 400:
-        raise GrimmoryLoginError("Couldn't reach Grimmory — try again shortly")
-
-    body = response.json()
     return body["accessToken"], body["refreshToken"], body.get("expires")
 
 # Function Name: refresh
@@ -190,19 +146,14 @@ def login(username: str, password: str) -> tuple[str, str, Optional[int]]:
 #   expires_in_seconds' meaning.
 def refresh(base_url: str, refresh_token: str) -> tuple[str, str, Optional[int]]:
     # Grimmory rotates and revokes the old refresh token on every call.
-    url = f"{base_url.rstrip('/')}{REFRESH_PATH}"
-    start = time.monotonic()
     try:
-        response = httpx.post(url, json={"refreshToken": refresh_token}, timeout=10.0)
-    except httpx.HTTPError as exc:
-        logger.warning("Grimmory refresh request failed: %s", exc)
-        raise GrimmoryLoginError("Couldn't reach Grimmory — try again shortly") from exc
-    grimmory_http.log_call("POST", url, response, time.monotonic() - start)
-
-    if response.status_code >= 400:
-        raise GrimmoryLoginError("Grimmory session expired")
-
-    body = response.json()
+        body = GrimmoryClient(base_url).post(
+            REFRESH_PATH, action="token refresh", json={"refreshToken": refresh_token}
+        ).json()
+    except GrimmoryError as exc:
+        if exc.status_code is None:
+            raise GrimmoryLoginError("Couldn't reach Grimmory — try again shortly") from exc
+        raise GrimmoryLoginError("Grimmory session expired") from exc
     return body["accessToken"], body["refreshToken"], body.get("expires")
 
 # Function Name: get_valid_access_token
@@ -234,25 +185,18 @@ def get_valid_access_token(db_connection, user: User) -> Optional[str]:
         current = get_user(db_connection, user.id)
         if current is None or not current.grimmory_refresh_token:
             return None
-        # TEMPORARY diagnostic - see log_token_write above.
-        logger.info(
-            "Grimmory refresh token READ user_id=%s fingerprint=%s",
-            user.id, _token_fingerprint(current.grimmory_refresh_token),
-        )
         try:
             access_token, new_refresh_token, expires_in = refresh(
                 base_url, current.grimmory_refresh_token
             )
         except GrimmoryLoginError:
             set_grimmory_refresh_token(db_connection, user.id, None)
-            log_token_write(user.id, None, "get_valid_access_token(rejected)")
             user.grimmory_refresh_token = None
             with _cache_lock:
                 _access_token_cache.pop(user.id, None)
             return None
 
         set_grimmory_refresh_token(db_connection, user.id, new_refresh_token)
-        log_token_write(user.id, new_refresh_token, "get_valid_access_token")
         user.grimmory_refresh_token = new_refresh_token
         cache_access_token(user.id, access_token, expires_in)
         return access_token
@@ -268,23 +212,12 @@ def get_valid_access_token(db_connection, user: User) -> Optional[str]:
 def update_book_finished_date(
     base_url: str, access_token: str, grimmory_book_id: int, finished_at: date
 ) -> None:
-    # Callers must swallow LibraryCheckUnavailable and keep the local edit regardless.
-    url = f"{base_url.rstrip('/')}{BOOK_PROGRESS_PATH}"
-    start = time.monotonic()
-    try:
-        response = httpx.post(
-            url,
-            json={
-                "bookId": grimmory_book_id,
-                "dateFinished": f"{finished_at.isoformat()}T00:00:00Z",
-            },
-            headers={"Authorization": f"Bearer {access_token}"},
-            timeout=10.0,
-        )
-        grimmory_http.log_call("POST", url, response, time.monotonic() - start)
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, f"book-progress update for book {grimmory_book_id}")
+    # Callers must swallow GrimmoryError and keep the local edit regardless.
+    GrimmoryClient(base_url, access_token).post(
+        BOOK_PROGRESS_PATH,
+        action=f"book-progress update for book {grimmory_book_id}",
+        json={"bookId": grimmory_book_id, "dateFinished": f"{finished_at.isoformat()}T00:00:00Z"},
+    )
 
 # Function Name: update_book_progress_percent
 # Description: Best-effort write-back that sets a book's read progress to a percentage. Grimmory
@@ -303,23 +236,15 @@ def update_book_finished_date(
 def update_book_progress_percent(
     base_url: str, access_token: str, grimmory_book_id: int, book_file_id: int, percent: float
 ) -> None:
-    # Callers must swallow LibraryCheckUnavailable and keep the local edit regardless.
-    url = f"{base_url.rstrip('/')}{BOOK_PROGRESS_PATH}"
-    start = time.monotonic()
-    try:
-        response = httpx.post(
-            url,
-            json={
-                "bookId": grimmory_book_id,
-                "fileProgress": {"bookFileId": book_file_id, "progressPercent": percent},
-            },
-            headers={"Authorization": f"Bearer {access_token}"},
-            timeout=10.0,
-        )
-        grimmory_http.log_call("POST", url, response, time.monotonic() - start)
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, f"book-progress-percent update for book {grimmory_book_id}")
+    # Callers must swallow GrimmoryError and keep the local edit regardless.
+    GrimmoryClient(base_url, access_token).post(
+        BOOK_PROGRESS_PATH,
+        action=f"book-progress-percent update for book {grimmory_book_id}",
+        json={
+            "bookId": grimmory_book_id,
+            "fileProgress": {"bookFileId": book_file_id, "progressPercent": percent},
+        },
+    )
 
 # Function Name: get_own_grimmory_user_id
 # Description: Returns the calling user's own Grimmory numeric user id.
@@ -329,33 +254,17 @@ def update_book_progress_percent(
 # Returns: Grimmory user id (int)
 def get_own_grimmory_user_id(base_url: str, access_token: str) -> int:
     # Needed because GET /api/v1/shelves returns own + public shelves mixed, with no owner filter.
-    url = f"{base_url.rstrip('/')}{USERS_ME_PATH}"
-    start = time.monotonic()
     try:
-        response = httpx.get(url, headers={"Authorization": f"Bearer {access_token}"}, timeout=10.0)
-        grimmory_http.log_call("GET", url, response, time.monotonic() - start)
-        response.raise_for_status()
-        body = response.json()
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, "/users/me request")
+        body = GrimmoryClient(base_url, access_token).get_json(USERS_ME_PATH, action="/users/me request")
     except ValueError as exc:
         # A non-JSON body, e.g. an HTML error page from a proxy in front of Grimmory.
-        raise LibraryCheckUnavailable(f"Grimmory API returned an invalid response: {exc}") from exc
+        raise GrimmoryError(f"Grimmory API returned an invalid response: {exc}") from exc
     user_id = body.get("id") if isinstance(body, dict) else None
     if user_id is None:
-        raise LibraryCheckUnavailable("Grimmory API response for /users/me is missing 'id'")
+        raise GrimmoryError("Grimmory API response for /users/me is missing 'id'")
     return user_id
 
-
 # --- admin-privileged actions (content restrictions / the spice scale) ---
-
-# Function Name: _auth_header
-# Description: Generates the authorization header for Grimmory API requests.
-# Parameters:
-# - auth_token (str): Admin Account Auth token.
-# Returns: Authorization header (dict)
-def _auth_header(auth_token: str) -> dict:
-    return {"Authorization": f"Bearer {auth_token}"}
 
 # Function Name: is_configured
 # Description: Checks if the Grimmory admin settings are configured.
@@ -389,17 +298,9 @@ def get_admin_session(db_connection) -> Optional[tuple[str, str]]:
 # Returns: Admin access token (str)
 def _admin_login(base_url: str, username: str, password: str) -> str:
     # Refresh token is deliberately never persisted - this account only ever makes one call.
-    url = f"{base_url.rstrip('/')}{LOGIN_PATH}"
-    start = time.monotonic()
-    try:
-        response = httpx.post(
-            url, json={"username": username, "password": password}, timeout=10.0
-        )
-        grimmory_http.log_call("POST", url, response, time.monotonic() - start)
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, "admin login")
-    return response.json()["accessToken"]
+    return GrimmoryClient(base_url).post(
+        LOGIN_PATH, action="admin login", json={"username": username, "password": password}
+    ).json()["accessToken"]
 
 # Function Name: find_grimmory_user_id
 # Description: Sends the request to Grimmory to retrieve a user's ID based on their username.
@@ -409,16 +310,7 @@ def _admin_login(base_url: str, username: str, password: str) -> str:
 # - username (str): Username of the user.
 # Returns: User ID (int) or None if not found.
 def find_grimmory_user_id(base_url: str, admin_token: str, username: str) -> Optional[int]:
-    url = f"{base_url.rstrip('/')}{USERS_PATH}"
-    start = time.monotonic()
-    try:
-        response = httpx.get(url, headers=_auth_header(admin_token), timeout=10.0)
-        grimmory_http.log_call("GET", url, response, time.monotonic() - start)
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, "users list request")
-
-    for user in response.json():
+    for user in GrimmoryClient(base_url, admin_token).get_json(USERS_PATH, action="users list request"):
         if user.get("username") == username:
             return user.get("id")
     return None
@@ -431,15 +323,9 @@ def find_grimmory_user_id(base_url: str, admin_token: str, username: str) -> Opt
 # - user_id (int): Current user's id.
 # Returns: List of content restrictions (list[dict])
 def get_content_restrictions(base_url: str, admin_token: str, user_id: int) -> list[dict]:
-    url = f"{base_url.rstrip('/')}{CONTENT_RESTRICTIONS_PATH.format(user_id=user_id)}"
-    start = time.monotonic()
-    try:
-        response = httpx.get(url, headers=_auth_header(admin_token), timeout=10.0)
-        grimmory_http.log_call("GET", url, response, time.monotonic() - start)
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, f"content-restrictions GET for user {user_id}")
-    return response.json()
+    return GrimmoryClient(base_url, admin_token).get_json(
+        CONTENT_RESTRICTIONS_PATH.format(user_id=user_id), action=f"content-restrictions GET for user {user_id}"
+    )
 
 # Function Name: put_content_restrictions
 # Description: Sends the request to Grimmory to update a user's content restrictions.
@@ -452,16 +338,11 @@ def get_content_restrictions(base_url: str, admin_token: str, user_id: int) -> l
 def put_content_restrictions(
     base_url: str, admin_token: str, user_id: int, restrictions: list[dict]
 ) -> None:
-    url = f"{base_url.rstrip('/')}{CONTENT_RESTRICTIONS_PATH.format(user_id=user_id)}"
-    start = time.monotonic()
-    try:
-        response = httpx.put(
-            url, json=restrictions, headers=_auth_header(admin_token), timeout=10.0
-        )
-        grimmory_http.log_call("PUT", url, response, time.monotonic() - start)
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, f"content-restrictions PUT for user {user_id}")
+    GrimmoryClient(base_url, admin_token).put(
+        CONTENT_RESTRICTIONS_PATH.format(user_id=user_id),
+        action=f"content-restrictions PUT for user {user_id}",
+        json=restrictions,
+    )
 
 # Function Name: sync_restriction_level
 # Description: Updates a user's content restrictions based on their preferred "spice" level.

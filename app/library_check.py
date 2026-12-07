@@ -4,13 +4,13 @@ import asyncio
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, NoReturn, Optional
+from typing import Iterable, Optional
 
-import httpx
 from rapidfuzz import fuzz
 
-from app import grimmory_http
+from app import grimmory_auth
 from app.dates import parse_instant
+from app.sources.grimmory.client import LOGIN_PATH, GrimmoryClient, GrimmoryError
 from app.models import (
     Book,
     LibraryCatalogEntry,
@@ -51,7 +51,6 @@ logger = logging.getLogger(__name__)
 # Grimmory REST API client + book matching for the library cross-check (phase 2). Connection
 # settings live in the library_settings SQLite table, editable at /admin/settings.
 
-LOGIN_PATH = "/api/v1/auth/login"
 BOOKS_PATH = "/api/v1/books"
 BOOK_PATH = "/api/v1/books/{book_id}"
 COVER_PATH = "/api/v1/media/book/{book_id}/cover"
@@ -104,36 +103,8 @@ def _is_audiobook(book: dict) -> bool:
     return (book.get("primaryFile") or {}).get("bookType") == "AUDIOBOOK"
 
 
-class LibraryCheckUnavailable(Exception):
-    """Raised when the Grimmory API can't be reached, isn't configured, or rejected a request.
-    status_code is the HTTP status when known; is_auth_rejection is True only for a real 401/403,
-    letting callers decide whether to evict a cached access token."""
-
-    def __init__(self, message: str, status_code: Optional[int] = None):
-        super().__init__(message)
-        self.status_code = status_code
-
-    @property
-    def is_auth_rejection(self) -> bool:
-        return self.status_code in (401, 403)
-
-    @classmethod
-    def from_http_error(cls, exc: httpx.HTTPError, message: str) -> "LibraryCheckUnavailable":
-        status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
-        return cls(message, status_code=status_code)
-
-# Function Name: raise_for_grimmory_error
-# Description: Logs (unless client()'s hooks already did) and raises LibraryCheckUnavailable for a
-#   failed Grimmory request - the try/except shape repeated at every Grimmory call site.
-# Parameters:
-# - exc (httpx.HTTPError): The caught error.
-# - action (str): Describes the failed request, for the log line only, e.g. "shelf-books fetch for
-#   shelf 42".
-# Returns: Never returns - always raises.
-def raise_for_grimmory_error(exc: httpx.HTTPError, action: str) -> NoReturn:
-    if not grimmory_http.already_logged(exc):
-        logger.warning("Grimmory %s failed: %s", action, exc)
-    raise LibraryCheckUnavailable.from_http_error(exc, f"Grimmory API request failed: {exc}") from exc
+# Kept as an alias until every caller says GrimmoryError (step 2f).
+LibraryCheckUnavailable = GrimmoryError
 
 # Function Name: _config
 # Description: Reads the Grimmory connection settings, if fully configured.
@@ -210,29 +181,17 @@ def fetch_catalog(db_connection) -> list[LibraryCatalogEntry]:
         raise LibraryCheckUnavailable("Grimmory API is not configured")
     base_url, username, password = config
 
-    try:
-        with grimmory_http.client(base_url=base_url, timeout=10.0) as client:
-            # No token persistence - a fresh login happens on every call.
-            login_response = client.post(
-                LOGIN_PATH, json={"username": username, "password": password}
-            )
-            login_response.raise_for_status()
-            access_token = login_response.json()["accessToken"]
-
-            books_response = client.get(
-                BOOKS_PATH,
-                params={"stripForListView": "true"},
-                headers={"Authorization": f"Bearer {access_token}"},
-            )
-            books_response.raise_for_status()
-            books = books_response.json()
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, "catalog fetch")
+    with GrimmoryClient(base_url) as grimmory:
+        # No token persistence - a fresh login happens on every call.
+        grimmory.token = grimmory.post(
+            LOGIN_PATH, action="service-account login", json={"username": username, "password": password}
+        ).json()["accessToken"]
+        books = grimmory.get_json(BOOKS_PATH, action="catalog fetch", params={"stripForListView": "true"})
 
     entries = [_book_to_catalog_entry(book) for book in books]
     # Backfill grimmory_book_id/covers for any locally-known book that matches - reuses the
     # read-only service account's token, so this runs unattended without a user being logged in.
-    _apply_catalog_matches_to_local_books(db_connection, base_url, access_token, entries)
+    _apply_catalog_matches_to_local_books(db_connection, base_url, grimmory.token, entries)
     return entries
 
 # Function Name: _apply_catalog_matches_to_local_books
@@ -346,14 +305,8 @@ def find_owning_book_id(
 # - access_token (str): The user's own access token (not the read-only sync account).
 # Returns: Raw book payloads for the user's library (list[dict])
 def fetch_user_books(base_url: str, access_token: str) -> list[dict]:
-    try:
-        with grimmory_http.client(base_url=base_url.rstrip("/"), timeout=10.0) as client:
-            # Includes readStatus/dateFinished (no stripForListView, unlike fetch_catalog).
-            response = client.get(BOOKS_PATH, headers={"Authorization": f"Bearer {access_token}"})
-            response.raise_for_status()
-            return response.json()
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, "user-books fetch")
+    # Includes readStatus/dateFinished (no stripForListView, unlike fetch_catalog).
+    return GrimmoryClient(base_url, access_token).get_json(BOOKS_PATH, action="user-books fetch")
 
 # Function Name: fetch_book
 # Description: Fetches one book's full payload by Grimmory id, for the calling user - used to
@@ -365,16 +318,9 @@ def fetch_user_books(base_url: str, access_token: str) -> list[dict]:
 # - grimmory_book_id (int): Grimmory's own id for the book.
 # Returns: Raw book payload (dict)
 def fetch_book(base_url: str, access_token: str, grimmory_book_id: int) -> dict:
-    try:
-        with grimmory_http.client(base_url=base_url.rstrip("/"), timeout=10.0) as client:
-            response = client.get(
-                BOOK_PATH.format(book_id=grimmory_book_id),
-                headers={"Authorization": f"Bearer {access_token}"},
-            )
-            response.raise_for_status()
-            return response.json()
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, f"book fetch for book {grimmory_book_id}")
+    return GrimmoryClient(base_url, access_token).get_json(
+        BOOK_PATH.format(book_id=grimmory_book_id), action=f"book fetch for book {grimmory_book_id}"
+    )
 
 # Function Name: fetch_reading_sessions_for_book
 # Description: Fetches every reading session Grimmory has recorded for one book, for the calling
@@ -388,26 +334,21 @@ def fetch_reading_sessions_for_book(
     base_url: str, access_token: str, grimmory_book_id: int
 ) -> list[dict]:
     sessions: list[dict] = []
-    try:
-        with grimmory_http.client(base_url=base_url.rstrip("/"), timeout=10.0) as client:
-            page = 0
-            while True:
-                response = client.get(
-                    READING_SESSIONS_PATH.format(book_id=grimmory_book_id),
-                    params={"page": page, "size": READING_SESSIONS_PAGE_SIZE},
-                    headers={"Authorization": f"Bearer {access_token}"},
-                )
-                response.raise_for_status()
-                body = response.json()
-                sessions.extend(body.get("content") or [])
-                page += 1
-                # Nested Page format ({"content": [...], "page": {"totalPages": N}}), not flat -
-                # getting this wrong silently truncates results (confirmed in production).
-                total_pages = (body.get("page") or {}).get("totalPages") or 0
-                if page >= total_pages:
-                    break
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, f"reading-sessions fetch for book {grimmory_book_id}")
+    with GrimmoryClient(base_url, access_token) as grimmory:
+        page = 0
+        while True:
+            body = grimmory.get_json(
+                READING_SESSIONS_PATH.format(book_id=grimmory_book_id),
+                action=f"reading-sessions fetch for book {grimmory_book_id}",
+                params={"page": page, "size": READING_SESSIONS_PAGE_SIZE},
+            )
+            sessions.extend(body.get("content") or [])
+            page += 1
+            # Nested Page format ({"content": [...], "page": {"totalPages": N}}), not flat -
+            # getting this wrong silently truncates results (confirmed in production).
+            total_pages = (body.get("page") or {}).get("totalPages") or 0
+            if page >= total_pages:
+                break
     return sessions
 
 # Function Name: get_or_fetch_reading_sessions
@@ -473,13 +414,7 @@ def _finish_has_settled(db_connection, entry_id: int) -> bool:
 # Returns: Raw shelf payloads owned by this user (list[dict])
 def list_own_shelves(base_url: str, access_token: str, own_grimmory_user_id: int) -> list[dict]:
     # GET /api/v1/shelves returns own + public shelves mixed, no server-side owner filter.
-    try:
-        with grimmory_http.client(base_url=base_url.rstrip("/"), timeout=10.0) as client:
-            response = client.get(SHELVES_PATH, headers={"Authorization": f"Bearer {access_token}"})
-            response.raise_for_status()
-            shelves = response.json()
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, "shelves fetch")
+    shelves = GrimmoryClient(base_url, access_token).get_json(SHELVES_PATH, action="shelves fetch")
     return [shelf for shelf in shelves if shelf.get("userId") == own_grimmory_user_id]
 
 # Function Name: _shelf_name_key
@@ -505,34 +440,31 @@ def get_or_create_shelf_by_name(
     # GET-then-POST rather than relying on Grimmory's SHELF_ALREADY_EXISTS (409) - also means a
     # shelf the user already made under this name is silently adopted.
     target_key = _shelf_name_key(name)
-    for shelf in list_own_shelves(base_url, access_token, own_grimmory_user_id):
-        if shelf.get("id") is not None and _shelf_name_key(shelf.get("name") or "") == target_key:
-            return shelf["id"]
+
+    def find_existing() -> Optional[int]:
+        for shelf in list_own_shelves(base_url, access_token, own_grimmory_user_id):
+            if shelf.get("id") is not None and _shelf_name_key(shelf.get("name") or "") == target_key:
+                return shelf["id"]
+        return None
+
+    existing = find_existing()
+    if existing is not None:
+        return existing
     try:
-        with grimmory_http.client(base_url=base_url.rstrip("/"), timeout=10.0) as client:
-            response = client.post(
-                SHELVES_PATH,
-                json={"name": name, "publicShelf": False},
-                headers={"Authorization": f"Bearer {access_token}"},
-            )
-            if response.status_code == 409:
-                # Lost a create race against a concurrent sync for the same user - not an error,
-                # adopt the shelf someone else just created.
-                for shelf in list_own_shelves(base_url, access_token, own_grimmory_user_id):
-                    if shelf.get("id") is not None and _shelf_name_key(shelf.get("name") or "") == target_key:
-                        return shelf["id"]
-                raise LibraryCheckUnavailable(
-                    f"Grimmory reported shelf {name!r} already exists but it isn't visible yet"
-                )
-            response.raise_for_status()
-            body = response.json()
-            if body.get("id") is None:
-                raise LibraryCheckUnavailable(
-                    f"Grimmory created shelf {name!r} but returned no id"
-                )
-            return body["id"]
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, f"get-or-create shelf {name!r}")
+        body = GrimmoryClient(base_url, access_token).post(
+            SHELVES_PATH, action=f"create shelf {name!r}", json={"name": name, "publicShelf": False}
+        ).json()
+    except GrimmoryError as exc:
+        if exc.status_code != 409:
+            raise
+        # Lost a create race against a concurrent sync for the same user: adopt that shelf.
+        existing = find_existing()
+        if existing is not None:
+            return existing
+        raise GrimmoryError(f"Grimmory reported shelf {name!r} already exists but it isn't visible yet")
+    if body.get("id") is None:
+        raise GrimmoryError(f"Grimmory created shelf {name!r} but returned no id")
+    return body["id"]
 
 # Function Name: fetch_shelf_books
 # Description: Fetches every book currently on a Grimmory shelf.
@@ -542,16 +474,9 @@ def get_or_create_shelf_by_name(
 # - shelf_id (int): Grimmory's own id for the shelf.
 # Returns: Raw book payloads (list[dict]), same shape as fetch_user_books' response.
 def fetch_shelf_books(base_url: str, access_token: str, shelf_id: int) -> list[dict]:
-    try:
-        with grimmory_http.client(base_url=base_url.rstrip("/"), timeout=10.0) as client:
-            response = client.get(
-                SHELF_BOOKS_PATH.format(shelf_id=shelf_id),
-                headers={"Authorization": f"Bearer {access_token}"},
-            )
-            response.raise_for_status()
-            return response.json()
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, f"shelf-books fetch for shelf {shelf_id}")
+    return GrimmoryClient(base_url, access_token).get_json(
+        SHELF_BOOKS_PATH.format(shelf_id=shelf_id), action=f"shelf-books fetch for shelf {shelf_id}"
+    )
 
 # Function Name: assign_book_shelves
 # Description: Batched shelf-membership assign/unassign for one or more books.
@@ -573,20 +498,15 @@ def assign_book_shelves(
     # per distinct (assign-set, unassign-set) combination.
     if not book_ids:
         return
-    try:
-        with grimmory_http.client(base_url=base_url.rstrip("/"), timeout=10.0) as client:
-            response = client.post(
-                BOOKS_SHELVES_PATH,
-                json={
-                    "bookIds": list(book_ids),
-                    "shelvesToAssign": list(shelves_to_assign),
-                    "shelvesToUnassign": list(shelves_to_unassign),
-                },
-                headers={"Authorization": f"Bearer {access_token}"},
-            )
-            response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise_for_grimmory_error(exc, "assign-book-shelves")
+    GrimmoryClient(base_url, access_token).post(
+        BOOKS_SHELVES_PATH,
+        action="assign-book-shelves",
+        json={
+            "bookIds": list(book_ids),
+            "shelvesToAssign": list(shelves_to_assign),
+            "shelvesToUnassign": list(shelves_to_unassign),
+        },
+    )
 
 # Function Name: _target_status
 # Description: Determines the shelf a Grimmory book belongs on, based on its readStatus.
@@ -698,7 +618,6 @@ def _push_paired_edition_finished(
     other_grimmory_book_id: int,
     other_book_type: str,
 ) -> None:
-    from app import grimmory_auth  # local import: grimmory_auth imports LOGIN_PATH from this module
 
     try:
         other_book = fetch_book(base_url, access_token, other_grimmory_book_id)
@@ -725,21 +644,11 @@ def fetch_book_cover(
     # Grimmory only serves covers behind a short-lived JWT, so this downloads once and the caller
     # serves the bytes back out from local disk from then on.
     try:
-        with grimmory_http.client(base_url=base_url.rstrip("/"), timeout=10.0) as client:
-            response = client.get(
-                COVER_PATH.format(book_id=grimmory_book_id),
-                headers={"Authorization": f"Bearer {access_token}"},
-            )
-    except httpx.HTTPError as exc:
-        logger.warning("Grimmory cover fetch failed for book %s: %s", grimmory_book_id, exc)
-        return None
-    if response.status_code == 404:
-        return None
-    try:
-        response.raise_for_status()
-    except httpx.HTTPStatusError:
-        # Already logged by grimmory_http's Client event hooks when the response came in above.
-        return None
+        response = GrimmoryClient(base_url, access_token).request(
+            "GET", COVER_PATH.format(book_id=grimmory_book_id), action=f"cover fetch for book {grimmory_book_id}"
+        )
+    except GrimmoryError:
+        return None  # no cover (404) or unreachable; already logged
     return response.content, response.headers.get("content-type", "image/jpeg")
 
 # Function Name: _maybe_download_cover
@@ -776,13 +685,10 @@ def _maybe_download_cover(
 # Returns: Access token (str), or None if the login fails.
 def _login_service_account(base_url: str, username: str, password: str) -> Optional[str]:
     try:
-        with grimmory_http.client(base_url=base_url, timeout=10.0) as client:
-            login_response = client.post(LOGIN_PATH, json={"username": username, "password": password})
-            login_response.raise_for_status()
-            return login_response.json()["accessToken"]
-    except httpx.HTTPError as exc:
-        if not grimmory_http.already_logged(exc):
-            logger.warning("Grimmory service-account login failed: %s", exc)
+        return GrimmoryClient(base_url).post(
+            LOGIN_PATH, action="service-account login", json={"username": username, "password": password}
+        ).json()["accessToken"]
+    except GrimmoryError:
         return None
 
 # Function Name: download_cover_for_book
@@ -843,7 +749,6 @@ def _ensure_shelf(
 ) -> int:
     if current_id is not None:
         return current_id
-    from app import grimmory_auth  # local import: grimmory_auth imports LOGIN_PATH from this
 
     own_id = grimmory_auth.get_own_grimmory_user_id(base_url, access_token)
     shelf_id = get_or_create_shelf_by_name(base_url, access_token, own_id, default_name)
@@ -1169,7 +1074,6 @@ def sync_catalog_now() -> None:
 # - db_connection: Database connection.
 # Returns: None
 def _sync_all_user_reading_status(db_connection) -> None:
-    from app import grimmory_auth  # local import: grimmory_auth imports LOGIN_PATH from this
 
     base_url = os.environ.get(grimmory_auth.GRIMMORY_BASE_URL_ENV)
     if not base_url:

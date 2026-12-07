@@ -90,7 +90,7 @@ def _resolve_log_level_name(raw: str) -> str:
     return raw if raw in logging.getLevelNamesMapping() else "INFO"
 
 
-# Configured explicitly so app.* loggers (see app/grimmory_http.py) show INFO by default.
+# Configured explicitly so app.* loggers (see app/sources/grimmory/client.py) show INFO by default.
 logging.basicConfig(
     level=_resolve_log_level_name(os.environ.get("TBR_LOG_LEVEL", "INFO").upper()),
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -697,7 +697,6 @@ def api_login(payload: schemas.LoginIn, db_connection: sqlite3.Connection = Depe
     # Locked so a concurrent get_valid_access_token/refresh() can't clobber this fresh login.
     with grimmory_auth.refresh_lock(user.id):
         set_grimmory_refresh_token(db_connection, user.id, refresh_token)
-        grimmory_auth.log_token_write(user.id, refresh_token, "api_login")  # TEMPORARY diagnostic
         grimmory_auth.cache_access_token(user.id, access_token, expires_in)
     base_url = os.environ.get(grimmory_auth.GRIMMORY_BASE_URL_ENV)
     if base_url:
@@ -1082,7 +1081,6 @@ def api_settings_sync(
             # Locked for the same reason as /api/login - see grimmory_auth.refresh_lock.
             with grimmory_auth.refresh_lock(user.id):
                 set_grimmory_refresh_token(db_connection, user.id, refresh_token)
-                grimmory_auth.log_token_write(user.id, refresh_token, "api_settings_sync")  # TEMPORARY
                 grimmory_auth.cache_access_token(user.id, access_token, expires_in)
     else:
         access_token = grimmory_auth.get_valid_access_token(db_connection, user)

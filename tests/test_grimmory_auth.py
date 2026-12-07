@@ -1,3 +1,4 @@
+import json
 import threading
 import time
 
@@ -6,6 +7,7 @@ import pytest
 
 from app import migrations
 from app import grimmory_auth, library_check
+from app.sources.grimmory.client import GrimmoryError
 from app.models import (
     User,
     get_connection,
@@ -14,25 +16,12 @@ from app.models import (
 )
 
 
-class FakeResponse:
-    def __init__(
-        self, status_code, access_token="fake-token", refresh_token="fake-refresh", expires=7200
-    ):
-        self.status_code = status_code
-        self._access_token = access_token
-        self._refresh_token = refresh_token
-        self._expires = expires
+def _tokens(access="fake-token", refresh="fake-refresh", expires=7200):
+    return {"accessToken": access, "refreshToken": refresh, "expires": expires}
 
-    def json(self):
-        return {
-            "accessToken": self._access_token,
-            "refreshToken": self._refresh_token,
-            "expires": self._expires,
-        }
 
-    @property
-    def content(self):
-        return str(self.json()).encode()
+def _body(request):
+    return json.loads(request.content)
 
 
 @pytest.fixture
@@ -55,73 +44,59 @@ def test_login_raises_when_not_configured(monkeypatch):
         grimmory_auth.login("kyle", "hunter2")
 
 
-def test_login_succeeds(base_url, monkeypatch):
-    calls = []
-
-    def fake_post(url, json=None, timeout=None):
-        calls.append({"url": url, "json": json})
-        return FakeResponse(200, access_token="abc123", refresh_token="refresh-abc")
-
-    monkeypatch.setattr(grimmory_auth.httpx, "post", fake_post)
+def test_login_succeeds(base_url, fake_grimmory):
+    fake_grimmory.route("POST", "/api/v1/auth/login", json=_tokens("abc123", "refresh-abc"))
 
     access_token, refresh_token, expires_in = grimmory_auth.login("kyle", "hunter2")
 
-    assert access_token == "abc123"
-    assert refresh_token == "refresh-abc"
-    assert expires_in == 7200
-    assert calls[0]["url"] == "https://grimmory.example.com/api/v1/auth/login"
-    assert calls[0]["json"] == {"username": "kyle", "password": "hunter2"}
+    assert (access_token, refresh_token, expires_in) == ("abc123", "refresh-abc", 7200)
+    [request] = fake_grimmory.requests
+    assert str(request.url) == "https://grimmory.example.com/api/v1/auth/login"
+    assert _body(request) == {"username": "kyle", "password": "hunter2"}
 
 
 @pytest.mark.parametrize("status_code", [400, 401])
-def test_login_raises_on_invalid_credentials(base_url, monkeypatch, status_code):
-    monkeypatch.setattr(grimmory_auth.httpx, "post", lambda *a, **k: FakeResponse(status_code))
+def test_login_raises_on_invalid_credentials(base_url, fake_grimmory, status_code):
+    fake_grimmory.route("POST", "/api/v1/auth/login", status=status_code, json={})
 
     with pytest.raises(grimmory_auth.GrimmoryLoginError, match="Invalid username or password"):
         grimmory_auth.login("kyle", "wrong-password")
 
 
-def test_login_raises_on_server_error(base_url, monkeypatch):
-    monkeypatch.setattr(grimmory_auth.httpx, "post", lambda *a, **k: FakeResponse(500))
+def test_login_raises_on_server_error(base_url, fake_grimmory):
+    fake_grimmory.route("POST", "/api/v1/auth/login", status=500, json={})
 
-    with pytest.raises(grimmory_auth.GrimmoryLoginError):
+    with pytest.raises(grimmory_auth.GrimmoryLoginError, match="Couldn't reach Grimmory"):
         grimmory_auth.login("kyle", "hunter2")
 
 
-def test_login_raises_when_unreachable(base_url, monkeypatch):
-    def raise_error(*args, **kwargs):
-        raise httpx.ConnectError("boom")
+def test_login_raises_when_unreachable(base_url, fake_grimmory):
+    def refuse(request):
+        raise httpx.ConnectError("boom", request=request)
 
-    monkeypatch.setattr(grimmory_auth.httpx, "post", raise_error)
+    fake_grimmory.route("POST", "/api/v1/auth/login", handler=refuse)
 
-    with pytest.raises(grimmory_auth.GrimmoryLoginError):
+    with pytest.raises(grimmory_auth.GrimmoryLoginError, match="Couldn't reach Grimmory"):
         grimmory_auth.login("kyle", "hunter2")
 
 
-def test_refresh_returns_new_token_pair(monkeypatch):
-    calls = []
-
-    def fake_post(url, json=None, timeout=None):
-        calls.append({"url": url, "json": json})
-        return FakeResponse(200, access_token="new-access", refresh_token="new-refresh")
-
-    monkeypatch.setattr(grimmory_auth.httpx, "post", fake_post)
+def test_refresh_returns_new_token_pair(fake_grimmory):
+    fake_grimmory.route("POST", "/api/v1/auth/refresh", json=_tokens("new-access", "new-refresh"))
 
     access_token, refresh_token, expires_in = grimmory_auth.refresh(
         "https://grimmory.example.com", "old-refresh"
     )
 
-    assert access_token == "new-access"
-    assert refresh_token == "new-refresh"
-    assert expires_in == 7200
-    assert calls[0]["url"] == "https://grimmory.example.com/api/v1/auth/refresh"
-    assert calls[0]["json"] == {"refreshToken": "old-refresh"}
+    assert (access_token, refresh_token, expires_in) == ("new-access", "new-refresh", 7200)
+    [request] = fake_grimmory.requests
+    assert str(request.url) == "https://grimmory.example.com/api/v1/auth/refresh"
+    assert _body(request) == {"refreshToken": "old-refresh"}
 
 
-def test_refresh_raises_on_rejected_token(monkeypatch):
-    monkeypatch.setattr(grimmory_auth.httpx, "post", lambda *a, **k: FakeResponse(400))
+def test_refresh_raises_on_rejected_token(fake_grimmory):
+    fake_grimmory.route("POST", "/api/v1/auth/refresh", status=400, json={})
 
-    with pytest.raises(grimmory_auth.GrimmoryLoginError):
+    with pytest.raises(grimmory_auth.GrimmoryLoginError, match="session expired"):
         grimmory_auth.refresh("https://grimmory.example.com", "stale-refresh")
 
 
@@ -434,259 +409,123 @@ def test_refresh_lock_blocks_concurrent_get_valid_access_token_for_same_user(
 # --- update_book_finished_date ---
 
 
-class FakeHttpResponse:
-    def __init__(self, status_code=200):
-        self.status_code = status_code
-        self.content = b"{}"
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise httpx.HTTPStatusError("error", request=None, response=self)
+BASE = "https://grimmory.example.com"
 
 
-def test_update_book_finished_date_posts_expected_body(monkeypatch):
+def test_update_book_finished_date_posts_expected_body(fake_grimmory):
     import datetime as dt
 
-    calls = []
+    fake_grimmory.route("POST", "/api/v1/books/progress", json={})
 
-    def fake_post(url, json=None, headers=None, timeout=None):
-        calls.append({"url": url, "json": json, "headers": headers})
-        return FakeHttpResponse(200)
+    grimmory_auth.update_book_finished_date(BASE, "access-token", 160, dt.date(2026, 1, 11))
 
-    monkeypatch.setattr(grimmory_auth.httpx, "post", fake_post)
-
-    grimmory_auth.update_book_finished_date(
-        "https://grimmory.example.com", "access-token", 160, dt.date(2026, 1, 11)
-    )
-
-    assert calls[0]["url"] == "https://grimmory.example.com/api/v1/books/progress"
-    assert calls[0]["json"] == {"bookId": 160, "dateFinished": "2026-01-11T00:00:00Z"}
-    assert calls[0]["headers"] == {"Authorization": "Bearer access-token"}
+    [request] = fake_grimmory.requests
+    assert _body(request) == {"bookId": 160, "dateFinished": "2026-01-11T00:00:00Z"}
+    assert request.headers["Authorization"] == "Bearer access-token"
 
 
-def test_update_book_finished_date_raises_on_http_failure(monkeypatch):
+def test_update_book_finished_date_raises_on_http_failure(fake_grimmory):
     import datetime as dt
 
-    monkeypatch.setattr(
-        grimmory_auth.httpx, "post", lambda *a, **k: FakeHttpResponse(500)
-    )
+    fake_grimmory.route("POST", "/api/v1/books/progress", status=500, json={})
 
-    with pytest.raises(grimmory_auth.LibraryCheckUnavailable):
-        grimmory_auth.update_book_finished_date(
-            "https://grimmory.example.com", "access-token", 160, dt.date(2026, 1, 11)
-        )
+    with pytest.raises(GrimmoryError):
+        grimmory_auth.update_book_finished_date(BASE, "access-token", 160, dt.date(2026, 1, 11))
 
 
 # --- update_book_progress_percent ---
 
 
-def test_update_book_progress_percent_posts_expected_body(monkeypatch):
-    calls = []
+def test_update_book_progress_percent_posts_expected_body(fake_grimmory):
+    fake_grimmory.route("POST", "/api/v1/books/progress", json={})
 
-    def fake_post(url, json=None, headers=None, timeout=None):
-        calls.append({"url": url, "json": json, "headers": headers})
-        return FakeHttpResponse(200)
+    grimmory_auth.update_book_progress_percent(BASE, "access-token", 160, 99, 100.0)
 
-    monkeypatch.setattr(grimmory_auth.httpx, "post", fake_post)
-
-    grimmory_auth.update_book_progress_percent(
-        "https://grimmory.example.com", "access-token", 160, 99, 100.0
-    )
-
-    assert calls[0]["url"] == "https://grimmory.example.com/api/v1/books/progress"
+    [request] = fake_grimmory.requests
     # No dateFinished sent - Grimmory derives readStatus/dateFinished itself once the percentage
     # crosses its own threshold (ReadingProgressService.calculateReadStatus).
-    assert calls[0]["json"] == {
-        "bookId": 160,
-        "fileProgress": {"bookFileId": 99, "progressPercent": 100.0},
-    }
-    assert calls[0]["headers"] == {"Authorization": "Bearer access-token"}
+    assert _body(request) == {"bookId": 160, "fileProgress": {"bookFileId": 99, "progressPercent": 100.0}}
+    assert request.headers["Authorization"] == "Bearer access-token"
 
 
-def test_update_book_progress_percent_raises_on_http_failure(monkeypatch):
-    monkeypatch.setattr(grimmory_auth.httpx, "post", lambda *a, **k: FakeHttpResponse(500))
+def test_update_book_progress_percent_raises_on_http_failure(fake_grimmory):
+    fake_grimmory.route("POST", "/api/v1/books/progress", status=500, json={})
 
-    with pytest.raises(grimmory_auth.LibraryCheckUnavailable):
-        grimmory_auth.update_book_progress_percent(
-            "https://grimmory.example.com", "access-token", 160, 99, 100.0
-        )
+    with pytest.raises(GrimmoryError):
+        grimmory_auth.update_book_progress_percent(BASE, "access-token", 160, 99, 100.0)
 
 
 # --- get_own_grimmory_user_id ---
 
 
-class FakeMeResponse:
-    def __init__(self, payload, status_code=200):
-        self._payload = payload
-        self.status_code = status_code
-        self.content = str(payload).encode()
+def test_get_own_grimmory_user_id_returns_id(fake_grimmory):
+    fake_grimmory.route("GET", "/api/v1/users/me", json={"id": 42, "username": "kyle"})
 
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise httpx.HTTPStatusError("error", request=None, response=self)
-
-    def json(self):
-        return self._payload
+    assert grimmory_auth.get_own_grimmory_user_id(BASE, "token") == 42
+    assert fake_grimmory.requests[0].headers["Authorization"] == "Bearer token"
 
 
-def test_get_own_grimmory_user_id_returns_id(monkeypatch):
-    calls = []
+def test_get_own_grimmory_user_id_raises_on_http_failure(fake_grimmory):
+    fake_grimmory.route("GET", "/api/v1/users/me", status=500, json={})
 
-    def fake_get(url, headers=None, timeout=None):
-        calls.append({"url": url, "headers": headers})
-        return FakeMeResponse({"id": 42, "username": "kyle"})
-
-    monkeypatch.setattr(grimmory_auth.httpx, "get", fake_get)
-
-    assert grimmory_auth.get_own_grimmory_user_id("https://grimmory.example.com", "token") == 42
-    assert calls[0]["url"] == "https://grimmory.example.com/api/v1/users/me"
-    assert calls[0]["headers"] == {"Authorization": "Bearer token"}
+    with pytest.raises(GrimmoryError):
+        grimmory_auth.get_own_grimmory_user_id(BASE, "token")
 
 
-def test_get_own_grimmory_user_id_raises_on_http_failure(monkeypatch):
-    monkeypatch.setattr(grimmory_auth.httpx, "get", lambda *a, **k: FakeMeResponse({}, 500))
+def test_get_own_grimmory_user_id_raises_when_id_missing(fake_grimmory):
+    # A well-formed but unexpected payload must raise GrimmoryError, not a bare KeyError.
+    fake_grimmory.route("GET", "/api/v1/users/me", json={"username": "kyle"})
 
-    with pytest.raises(grimmory_auth.LibraryCheckUnavailable):
-        grimmory_auth.get_own_grimmory_user_id("https://grimmory.example.com", "token")
-
-
-def test_get_own_grimmory_user_id_raises_when_id_missing(monkeypatch):
-    # A well-formed but unexpected payload (missing "id") must raise LibraryCheckUnavailable, not
-    # a bare KeyError.
-    monkeypatch.setattr(
-        grimmory_auth.httpx, "get", lambda *a, **k: FakeMeResponse({"username": "kyle"})
-    )
-
-    with pytest.raises(grimmory_auth.LibraryCheckUnavailable):
-        grimmory_auth.get_own_grimmory_user_id("https://grimmory.example.com", "token")
+    with pytest.raises(GrimmoryError):
+        grimmory_auth.get_own_grimmory_user_id(BASE, "token")
 
 
-def test_get_own_grimmory_user_id_raises_on_invalid_json(monkeypatch):
-    class NonJsonResponse:
-        status_code = 200
-        content = b"<html>not json</html>"
+def test_get_own_grimmory_user_id_raises_on_invalid_json(fake_grimmory):
+    fake_grimmory.route("GET", "/api/v1/users/me", content=b"<html>not json</html>")
 
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            raise ValueError("not JSON")
-
-    monkeypatch.setattr(grimmory_auth.httpx, "get", lambda *a, **k: NonJsonResponse())
-
-    with pytest.raises(grimmory_auth.LibraryCheckUnavailable):
-        grimmory_auth.get_own_grimmory_user_id("https://grimmory.example.com", "token")
+    with pytest.raises(GrimmoryError):
+        grimmory_auth.get_own_grimmory_user_id(BASE, "token")
 
 
 # --- admin-privileged actions (content restrictions / the spice scale) ---
 
-
-class FakeAdminResponse:
-    def __init__(self, payload, status_code=200):
-        self._payload = payload
-        self.status_code = status_code
-        self.content = str(payload).encode()
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise httpx.HTTPStatusError("error", request=None, response=self)
-
-    def json(self):
-        return self._payload
+RESTRICTIONS_PATH = "/api/v1/users/7/content-restrictions"
 
 
-class RecordingTransport:
-    """Fakes httpx at the transport level so both bare httpx.get/put/post and httpx.Client(...)
-    calls in the admin-actions section of grimmory_auth.py are exercised uniformly."""
+def _restrictions_routes(fake_grimmory, current):
+    """Serves `current` on GET and records each PUT body; returns the list of PUT bodies."""
+    put_bodies = []
+    fake_grimmory.route("GET", RESTRICTIONS_PATH, json=current)
 
-    def __init__(self, responder):
-        self._responder = responder
-        self.calls = []
+    def record_put(request):
+        put_bodies.append(_body(request))
+        return httpx.Response(200, json=put_bodies[-1])
 
-    def __call__(self, method, url, json=None, headers=None, **kwargs):
-        self.calls.append({"method": method, "url": url, "json": json, "headers": headers})
-        return self._responder(method, url, json)
-
-
-@pytest.fixture
-def patched_admin_httpx(monkeypatch):
-    responder_holder = {}
-
-    def install(responder):
-        transport = RecordingTransport(responder)
-        responder_holder["transport"] = transport
-
-        def fake_get(url, headers=None, timeout=None):
-            return transport("GET", url, headers=headers)
-
-        def fake_put(url, json=None, headers=None, timeout=None):
-            return transport("PUT", url, json=json, headers=headers)
-
-        def fake_post(url, json=None, timeout=None):
-            return transport("POST", url, json=json)
-
-        class FakeClient:
-            def __init__(self, base_url="", timeout=None):
-                self.base_url = base_url
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def get(self, path, headers=None):
-                return transport("GET", self.base_url + path, headers=headers)
-
-            def put(self, path, json=None, headers=None):
-                return transport("PUT", self.base_url + path, json=json, headers=headers)
-
-        monkeypatch.setattr(grimmory_auth.httpx, "get", fake_get)
-        monkeypatch.setattr(grimmory_auth.httpx, "put", fake_put)
-        monkeypatch.setattr(grimmory_auth.httpx, "post", fake_post)
-        monkeypatch.setattr(grimmory_auth.httpx, "Client", FakeClient)
-        return transport
-
-    return install
+    fake_grimmory.route("PUT", RESTRICTIONS_PATH, handler=record_put)
+    return put_bodies
 
 
-ADMIN_BASE_URL = "https://grimmory.example.com"
+def test_find_grimmory_user_id_matches_by_username(fake_grimmory):
+    fake_grimmory.route("GET", "/api/v1/users", json=[{"id": 1, "username": "alice"}, {"id": 2, "username": "bob"}])
+
+    assert grimmory_auth.find_grimmory_user_id(BASE, "admin-token", "bob") == 2
 
 
-def test_find_grimmory_user_id_matches_by_username(patched_admin_httpx):
-    users = [{"id": 1, "username": "alice"}, {"id": 2, "username": "bob"}]
-    patched_admin_httpx(lambda method, url, json=None: FakeAdminResponse(users))
+def test_find_grimmory_user_id_returns_none_when_not_found(fake_grimmory):
+    fake_grimmory.route("GET", "/api/v1/users", json=[{"id": 1, "username": "alice"}])
 
-    assert grimmory_auth.find_grimmory_user_id(ADMIN_BASE_URL, "admin-token", "bob") == 2
-
-
-def test_find_grimmory_user_id_returns_none_when_not_found(patched_admin_httpx):
-    patched_admin_httpx(
-        lambda method, url, json=None: FakeAdminResponse([{"id": 1, "username": "alice"}])
-    )
-
-    assert grimmory_auth.find_grimmory_user_id(ADMIN_BASE_URL, "admin-token", "carol") is None
+    assert grimmory_auth.find_grimmory_user_id(BASE, "admin-token", "carol") is None
 
 
 @pytest.mark.parametrize(
     "spice_level,expected_threshold",
     [(0, "10"), (1, "13"), (2, "16"), (3, "18"), (4, "21")],
 )
-def test_sync_restriction_level_sets_threshold_for_levels_0_to_4(
-    patched_admin_httpx, spice_level, expected_threshold
-):
+def test_sync_restriction_level_sets_threshold_for_levels_0_to_4(fake_grimmory, spice_level, expected_threshold):
     current = [{"id": 1, "restrictionType": "TAG", "mode": "EXCLUDE", "value": "spoilers"}]
-    put_bodies = []
+    put_bodies = _restrictions_routes(fake_grimmory, current)
 
-    def responder(method, url, json=None):
-        if method == "GET":
-            return FakeAdminResponse(current)
-        put_bodies.append(json)
-        return FakeAdminResponse(json)
-
-    patched_admin_httpx(responder)
-
-    grimmory_auth.sync_restriction_level(ADMIN_BASE_URL, "admin-token", 7, spice_level)
+    grimmory_auth.sync_restriction_level(BASE, "admin-token", 7, spice_level)
 
     body = put_bodies[0]
     age_rows = [r for r in body if r["restrictionType"] == "AGE_RATING"]
@@ -697,64 +536,38 @@ def test_sync_restriction_level_sets_threshold_for_levels_0_to_4(
     assert any(r["restrictionType"] == "TAG" and r["value"] == "spoilers" for r in body)
 
 
-def test_sync_restriction_level_level_5_removes_age_restriction(patched_admin_httpx):
+def test_sync_restriction_level_level_5_removes_age_restriction(fake_grimmory):
     current = [
         {"id": 1, "restrictionType": "AGE_RATING", "mode": "EXCLUDE", "value": "18"},
         {"id": 2, "restrictionType": "CATEGORY", "mode": "EXCLUDE", "value": "Horror"},
     ]
-    put_bodies = []
+    put_bodies = _restrictions_routes(fake_grimmory, current)
 
-    def responder(method, url, json=None):
-        if method == "GET":
-            return FakeAdminResponse(current)
-        put_bodies.append(json)
-        return FakeAdminResponse(json)
-
-    patched_admin_httpx(responder)
-
-    grimmory_auth.sync_restriction_level(ADMIN_BASE_URL, "admin-token", 7, 5)
+    grimmory_auth.sync_restriction_level(BASE, "admin-token", 7, 5)
 
     body = put_bodies[0]
     assert not any(r["restrictionType"] == "AGE_RATING" for r in body)
-    # Unrelated restriction (CATEGORY/Horror) survives untouched.
     assert any(r["restrictionType"] == "CATEGORY" and r["value"] == "Horror" for r in body)
 
 
-def test_sync_restriction_level_replaces_existing_age_rating_row(patched_admin_httpx):
+def test_sync_restriction_level_replaces_existing_age_rating_row(fake_grimmory):
     current = [{"id": 1, "restrictionType": "AGE_RATING", "mode": "EXCLUDE", "value": "13"}]
-    put_bodies = []
+    put_bodies = _restrictions_routes(fake_grimmory, current)
 
-    def responder(method, url, json=None):
-        if method == "GET":
-            return FakeAdminResponse(current)
-        put_bodies.append(json)
-        return FakeAdminResponse(json)
+    grimmory_auth.sync_restriction_level(BASE, "admin-token", 7, 3)
 
-    patched_admin_httpx(responder)
-
-    grimmory_auth.sync_restriction_level(ADMIN_BASE_URL, "admin-token", 7, 3)
-
-    body = put_bodies[0]
-    age_rows = [r for r in body if r["restrictionType"] == "AGE_RATING"]
+    age_rows = [r for r in put_bodies[0] if r["restrictionType"] == "AGE_RATING"]
     assert len(age_rows) == 1
     assert age_rows[0]["value"] == "18"
 
 
-def test_sync_restriction_level_ignores_allow_only_age_rating_row(patched_admin_httpx):
-    # An AGE_RATING row in ALLOW_ONLY mode is a different concept from our EXCLUDE-based scale —
+def test_sync_restriction_level_ignores_allow_only_age_rating_row(fake_grimmory):
+    # An AGE_RATING row in ALLOW_ONLY mode is a different concept from our EXCLUDE-based scale -
     # must not be touched or duplicated against.
     current = [{"id": 1, "restrictionType": "AGE_RATING", "mode": "ALLOW_ONLY", "value": "18"}]
-    put_bodies = []
+    put_bodies = _restrictions_routes(fake_grimmory, current)
 
-    def responder(method, url, json=None):
-        if method == "GET":
-            return FakeAdminResponse(current)
-        put_bodies.append(json)
-        return FakeAdminResponse(json)
-
-    patched_admin_httpx(responder)
-
-    grimmory_auth.sync_restriction_level(ADMIN_BASE_URL, "admin-token", 7, 2)
+    grimmory_auth.sync_restriction_level(BASE, "admin-token", 7, 2)
 
     body = put_bodies[0]
     allow_only_rows = [r for r in body if r["mode"] == "ALLOW_ONLY"]

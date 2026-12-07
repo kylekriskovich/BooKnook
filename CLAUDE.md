@@ -91,8 +91,10 @@ once at import in `app/dates.py` — restart after changing), `TBR_LOG_LEVEL`, `
   lifespan, skipped when `TBR_ENVIRONMENT=test`), which loops forever syncing every known user's
   reading status and then the catalog. Reading sessions are cached locally per entry; a finished
   entry's cache is only trusted once marked final (`is_session_cache_final`).
-- **`grimmory_http.py`** — shared `httpx` event hooks that log every Grimmory API call (timing,
-  status, truncated error bodies). New Grimmory call sites should use it.
+- **`sources/grimmory/client.py`** — `GrimmoryClient`, the only HTTP client for Grimmory: bearer
+  token, one log line per call (timing, status, truncated error bodies) and one error type,
+  `GrimmoryError` (`status_code`, `is_auth_rejection`). Every Grimmory call goes through it; tests
+  fake Grimmory with the `fake_grimmory` fixture in `tests/conftest.py`.
 - **`stat_tiles.py` / `reading_calendar.py`** — pure functions over `TBREntryDetail` + raw Grimmory
   session dicts that build the stats/calendar pages' tiles/heatmap/burndown-chart data (the actual
   SVG/chart rendering is client-side now — see `frontend/src/lib/utils/burndown.ts`). No I/O.

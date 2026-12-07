@@ -11,3 +11,34 @@ def _clear_grimmory_access_token_cache():
     grimmory_auth._access_token_cache.clear()
     yield
     grimmory_auth._access_token_cache.clear()
+
+
+@pytest.fixture
+def fake_grimmory(monkeypatch):
+    """Fakes Grimmory at the httpx transport level. Register responses with
+    fake_grimmory.route("GET", "/api/v1/books", json=[...]) (or handler=callable(request));
+    unrouted requests get a 404. fake_grimmory.requests records every request sent."""
+    import types
+
+    import httpx
+
+    routes: dict = {}
+    sent: list = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        responder = routes.get((request.method, request.url.path))
+        if responder is None:
+            return httpx.Response(404, json={"message": "not routed in test"})
+        return responder(request)
+
+    def route(method, path, *, status=200, json=None, content=None, headers=None, handler=None):
+        routes[(method, path)] = handler or (
+            lambda request: httpx.Response(status, json=json, content=content, headers=headers)
+        )
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(handle), **kwargs)
+    )
+    return types.SimpleNamespace(route=route, requests=sent)
