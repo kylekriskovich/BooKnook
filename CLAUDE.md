@@ -101,8 +101,10 @@ once at import in `app/dates.py` — restart after changing), `TBR_LOG_LEVEL`, `
   fuzzy ownership matching via `rapidfuzz`) and, via `sync_user_reading_status`, applies a logged-in user's own Grimmory reading status onto their local
   shelves. Also runs the app's only background task, `run_periodic_sync` (started in `main.py`'s
   lifespan, skipped when `TBR_ENVIRONMENT=test`), which loops forever syncing every known user's
-  reading status and then the catalog. Reading sessions are cached locally per entry; a finished
-  entry's cache is only trusted once marked final (`is_session_cache_final`).
+  reading status and then the catalog. Sync's last pass fetches each entry's sessions into
+  `reading_sessions` and recomputes its started date and progress (`refresh_entry_sessions`); a
+  settled finished entry's sessions are final and never refetched. Pages never call Grimmory for
+  sessions: they read storage via `entry_sessions`, and local edits call `recompute_entry`.
 - **`stat_tiles.py` / `reading_calendar.py`** — pure functions over `TBREntryDetail` + raw Grimmory
   session dicts that build the stats/calendar pages' tiles/heatmap/burndown-chart data (the actual
   SVG/chart rendering is client-side now — see `frontend/src/lib/utils/burndown.ts`). No I/O.

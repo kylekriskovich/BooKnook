@@ -3,12 +3,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, Optional
+from typing import Optional
 
 from rapidfuzz import fuzz
 
 from app.sources.grimmory import adapter, auth as grimmory_auth
+from app import stat_tiles
 from app.dates import parse_instant
 from app.sources.grimmory.api import (
     assign_book_shelves,
@@ -45,6 +47,7 @@ from app.models import (
     is_session_cache_final,
     list_books,
     list_cached_reading_sessions,
+    list_physical_reading_sessions,
     list_tbr_entries_with_books,
     list_users,
     mark_session_cache_final,
@@ -58,6 +61,7 @@ from app.models import (
     set_sync_to_device_shelf_id,
     set_tbr_entry_audiobook_progress_percent,
     set_tbr_entry_rating,
+    set_tbr_entry_reading_progress_percent,
     set_tbr_entry_started_at,
     set_tbr_entry_status,
     set_want_to_read_shelf_id,
@@ -328,6 +332,100 @@ def get_or_fetch_reading_sessions(
         if entry_status == "finished" and _finish_has_settled(db_connection, entry_id):
             mark_session_cache_final(db_connection, entry_id, book_type)
     return stored_reading_sessions(db_connection, entry_id, book_type)
+
+
+@dataclass
+class EntrySessions:
+    """A book's stored sessions by edition, merged and ready for stat_tiles."""
+    main: list[dict]
+    audiobook: list[dict]
+    physical: list[dict]
+
+    @property
+    def all(self) -> list[dict]:
+        return self.main + self.audiobook + self.physical
+
+
+def has_paired_audiobook(db_connection, entry) -> bool:
+    gid = entry.book.grimmory_book_id
+    return gid is not None and _paired_audiobook_grimmory_id(db_connection, gid) is not None
+
+
+# Function Name: entry_sessions
+# Description: Loads an entry's sessions from local storage only - never calls Grimmory.
+# Parameters:
+# - db_connection: Database connection.
+# - entry (TBREntryDetail): The entry, with its book.
+# Returns: EntrySessions (main edition, paired audiobook, physical)
+def entry_sessions(db_connection, entry) -> EntrySessions:
+    main = (
+        stored_reading_sessions(db_connection, entry.id, main_book_type(entry.book))
+        if entry.book.grimmory_book_id else []
+    )
+    audiobook = (
+        stored_reading_sessions(db_connection, entry.id, "AUDIOBOOK")
+        if has_paired_audiobook(db_connection, entry) else []
+    )
+    physical = (
+        [stat_tiles.physical_session_to_grimmory_shape(s, entry.physical_page_count)
+         for s in list_physical_reading_sessions(db_connection, entry.id)]
+        if entry.owns_physical else []
+    )
+    return EntrySessions(main, audiobook, physical)
+
+
+# Function Name: recompute_entry
+# Description: Re-derives an entry's stored started_at (unless set by hand) and reading progress
+#   from its stored sessions. Local only; run after sync and after any local session/date edit.
+# Parameters:
+# - db_connection: Database connection.
+# - entry_id (int): Local TBR entry id.
+# Returns: None
+def recompute_entry(db_connection, entry_id: int) -> None:
+    stored = get_tbr_entry(db_connection, entry_id)
+    if stored is None:
+        return
+    entry = next(e for e in list_tbr_entries_with_books(db_connection, stored.user_id) if e.id == entry_id)
+    sessions = entry_sessions(db_connection, entry)
+    if not entry.started_at_manual:
+        firsts = [
+            d for d in (stat_tiles.first_meaningful_session_date(s)
+                        for s in (sessions.main, sessions.audiobook, sessions.physical))
+            if d is not None
+        ]
+        if firsts and min(firsts).isoformat() != entry.started_at:
+            set_tbr_entry_started_at(db_connection, entry.id, min(firsts).isoformat(), manual=False)
+    audiobook_fallback = entry.audiobook_progress_percent if has_paired_audiobook(db_connection, entry) else None
+    progress, _ = stat_tiles.progress_and_estimated_page(
+        entry, [sessions.main, sessions.physical, sessions.audiobook], [None, None, audiobook_fallback]
+    )
+    set_tbr_entry_reading_progress_percent(db_connection, entry.id, progress)
+
+
+# Function Name: refresh_entry_sessions
+# Description: Fetches an entry's Grimmory sessions (main edition and paired audiobook) into
+#   storage, then recomputes it. A failed fetch keeps what is stored.
+# Parameters:
+# - db_connection: Database connection.
+# - entry (TBREntryDetail): The entry, with its book.
+# - base_url (str): Grimmory base URL.
+# - access_token (str): The user's Grimmory access token.
+# Returns: None
+def refresh_entry_sessions(db_connection, entry, base_url: str, access_token: str) -> None:
+    editions = []
+    if entry.book.grimmory_book_id:
+        editions.append((entry.book.grimmory_book_id, main_book_type(entry.book)))
+        audiobook_id = _paired_audiobook_grimmory_id(db_connection, entry.book.grimmory_book_id)
+        if audiobook_id is not None:
+            editions.append((audiobook_id, "AUDIOBOOK"))
+    for grimmory_id, book_type in editions:
+        try:
+            get_or_fetch_reading_sessions(
+                db_connection, entry.id, entry.status, book_type, base_url, access_token, grimmory_id
+            )
+        except GrimmoryError:
+            pass  # logged by GrimmoryClient
+    recompute_entry(db_connection, entry.id)
 
 
 def main_book_type(book: Book) -> str:
@@ -840,6 +938,12 @@ def sync_user_reading_status(
             assign_book_shelves(
                 base_url, access_token, device_ids, shelves_to_assign={device_shelf_id}
             )
+
+    # Pass 5: sessions and the values derived from them, so pages only read storage. A settled
+    # finished book's sessions are final and cost no call.
+    for entry in entries:
+        if entry.status != "wanted":
+            refresh_entry_sessions(db_connection, entry, base_url, access_token)
 
 # Function Name: check_ownership
 # Description: Checks whether a given TBR book appears to already be in the library catalog.

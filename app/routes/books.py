@@ -16,7 +16,6 @@ from app.models import (
     create_book,
     delete_physical_reading_session,
     get_book,
-    get_linked_editions_for_ebook,
     get_physical_reading_session,
     get_tbr_entry,
     list_physical_reading_sessions,
@@ -25,7 +24,6 @@ from app.models import (
     set_tbr_entry_finished_at,
     set_tbr_entry_owns_physical,
     set_tbr_entry_physical_page_count,
-    set_tbr_entry_reading_progress_percent,
     set_tbr_entry_started_at,
     soft_delete_cached_reading_session,
     update_physical_reading_session,
@@ -46,27 +44,6 @@ def _find_entry_detail(db_connection, user_id: int, entry_id: int):
     )
 
 
-def _unified_progress_and_estimated_page(
-    entry, session_lists: list[list[dict]], fallback_percents: list["float | None"]
-):
-    """Max of each linked edition's latest tracked progress, falling back to its synced percentage
-    when session data is empty (Decision 5). `session_lists`/`fallback_percents` are parallel
-    per-edition lists."""
-    if entry.status != "reading":
-        return None, None
-    candidates = []
-    for sessions, fallback in zip(session_lists, fallback_percents):
-        progress = stat_tiles.latest_progress(sessions)
-        candidates.append(progress if progress is not None else fallback)
-    progress_percent = stat_tiles.unified_latest_progress(candidates)
-    estimated_page = (
-        round(progress_percent / 100 * entry.book.page_count)
-        if progress_percent is not None and entry.book.page_count
-        else None
-    )
-    return progress_percent, estimated_page
-
-
 # --- book detail ---
 
 
@@ -82,89 +59,22 @@ def api_book_detail(
     if entry is None:
         raise HTTPException(status_code=404, detail="Not found")
 
-    # The book's paired audiobook edition, if any.
-    audiobook_grimmory_id = None
-    if entry.book.grimmory_book_id is not None:
-        linked = get_linked_editions_for_ebook(db_connection, entry.book.grimmory_book_id)
-        audiobook_edition = next((le for le in linked if le.format == "AUDIOBOOK"), None)
-        audiobook_grimmory_id = audiobook_edition.edition_grimmory_id if audiobook_edition else None
-    entry.has_paired_audiobook = audiobook_grimmory_id is not None
+    sessions = library_check.entry_sessions(db_connection, entry)
+    entry.has_paired_audiobook = library_check.has_paired_audiobook(db_connection, entry)
 
-    sessions = []
-    audiobook_sessions = []
-    access_token = None
-    base_url = os.environ.get(grimmory_auth.GRIMMORY_BASE_URL_ENV)
-    if base_url and (entry.book.grimmory_book_id or audiobook_grimmory_id is not None):
-        access_token = grimmory_auth.get_valid_access_token(db_connection, user)
-    if access_token is not None:
-        if entry.book.grimmory_book_id:
-            try:
-                sessions = library_check.get_or_fetch_reading_sessions(
-                    db_connection, entry.id, entry.status, library_check.main_book_type(entry.book), base_url, access_token,
-                    entry.book.grimmory_book_id,
-                )
-            except GrimmoryError:
-                pass  # logged by GrimmoryClient
-        if audiobook_grimmory_id is not None:
-            try:
-                audiobook_sessions = library_check.get_or_fetch_reading_sessions(
-                    db_connection, entry.id, entry.status, "AUDIOBOOK", base_url, access_token,
-                    audiobook_grimmory_id,
-                )
-            except GrimmoryError:
-                pass  # logged by GrimmoryClient
-
-    # Manually-logged physical sessions (Decisions 7-9), converted to the same Grimmory-shaped
-    # dict so nothing downstream needs to know they didn't come from Grimmory.
-    physical_sessions = (
-        [
-            stat_tiles.physical_session_to_grimmory_shape(s, entry.physical_page_count)
-            for s in list_physical_reading_sessions(db_connection, entry.id)
-        ]
-        if entry.owns_physical
-        else []
-    )
-
-    if (sessions or audiobook_sessions or physical_sessions) and not entry.started_at_manual:
-        # Earliest across every linked edition, not just the ebook - a book started via a paired
-        # audiobook or a physical stretch before the ebook was ever opened must derive started_at
-        # from that earlier date (Decision 2).
-        candidates = [
-            d
-            for d in (
-                stat_tiles.first_meaningful_session_date(sessions),
-                stat_tiles.first_meaningful_session_date(audiobook_sessions),
-                stat_tiles.first_meaningful_session_date(physical_sessions),
-            )
-            if d is not None
-        ]
-        derived = min(candidates) if candidates else None
-        if derived is not None and derived.isoformat() != entry.started_at:
-            set_tbr_entry_started_at(db_connection, entry.id, derived.isoformat(), manual=False)
-            entry.started_at = derived.isoformat()
-
-    # Time-spent-by-medium tiles stay split (Decision 6); physical merges into Reading rather than
-    # a third tab (Decision 8) - it's the same activity, just untracked by Grimmory.
+    # Physical merges into Reading; listening keeps its own tiles.
     tiles = stat_tiles.build_book_tiles(
-        entry, sessions + physical_sessions, resolved_today, is_audiobook=False
+        entry, sessions.main + sessions.physical, resolved_today, is_audiobook=False
     )
     audiobook_tiles = stat_tiles.build_book_tiles(
-        entry, audiobook_sessions, resolved_today, is_audiobook=True
+        entry, sessions.audiobook, resolved_today, is_audiobook=True
     )
-
-    # Progress is a per-source high-water mark, not merged (Decision 5); burndown/started_at do
-    # flatten sources. audiobook_progress_percent is trusted only while actually paired.
-    audiobook_fallback_percent = entry.audiobook_progress_percent if audiobook_grimmory_id is not None else None
-    progress_percent, estimated_page = _unified_progress_and_estimated_page(
+    progress_percent, estimated_page = stat_tiles.progress_and_estimated_page(
         entry,
-        [sessions, physical_sessions, audiobook_sessions],
-        [None, None, audiobook_fallback_percent],
+        [sessions.main, sessions.physical, sessions.audiobook],
+        [None, None, entry.audiobook_progress_percent if entry.has_paired_audiobook else None],
     )
-    # Persisted so the wanted-queue projection (_shelf_out) can read a fast, no-extra-query
-    # reading_progress_percent column instead of re-deriving it - only as fresh as the last time
-    # this page was viewed (see models.py's tbr_entries.reading_progress_percent comment).
-    set_tbr_entry_reading_progress_percent(db_connection, entry.id, progress_percent)
-    burndown = stat_tiles.burndown_points(sessions + physical_sessions + audiobook_sessions)
+    burndown = stat_tiles.burndown_points(sessions.all)
 
     return schemas.BookDetailOut(
         entry=to_entry_out(entry),
@@ -275,6 +185,7 @@ def api_set_tbr_dates(
     elif entry.status == "finished":
         set_tbr_entry_finished_at(db_connection, entry_id, None)
 
+    library_check.recompute_entry(db_connection, entry_id)
     return to_entry_out(_find_entry_detail(db_connection, user.id, entry_id))
 
 
@@ -287,6 +198,7 @@ def api_set_tbr_physical(
     db_connection: sqlite3.Connection = Depends(get_db),
 ):
     set_tbr_entry_owns_physical(db_connection, entry_id, payload.owns_physical)
+    library_check.recompute_entry(db_connection, entry_id)
     return to_entry_out(_find_entry_detail(db_connection, user.id, entry_id))
 
 
@@ -299,6 +211,7 @@ def api_set_tbr_physical_page_count(
     db_connection: sqlite3.Connection = Depends(get_db),
 ):
     set_tbr_entry_physical_page_count(db_connection, entry_id, payload.physical_page_count)
+    library_check.recompute_entry(db_connection, entry_id)
     return to_entry_out(_find_entry_detail(db_connection, user.id, entry_id))
 
 
@@ -338,6 +251,7 @@ def api_add_physical_reading_session(
     session = add_physical_reading_session(
         db_connection, entry_id, payload.start_time, payload.end_time, payload.start_page, payload.end_page
     )
+    library_check.recompute_entry(db_connection, entry_id)
     return _to_physical_session_out(session)
 
 
@@ -358,6 +272,7 @@ def api_update_physical_reading_session(
     update_physical_reading_session(
         db_connection, session_id, payload.start_time, payload.end_time, payload.start_page, payload.end_page
     )
+    library_check.recompute_entry(db_connection, entry_id)
     return _to_physical_session_out(get_physical_reading_session(db_connection, session_id))
 
 
@@ -371,6 +286,7 @@ def api_remove_physical_reading_session(
     session = get_physical_reading_session(db_connection, session_id)
     if session is not None and session.entry_id == entry_id:
         delete_physical_reading_session(db_connection, session_id)
+    library_check.recompute_entry(db_connection, entry_id)
     return Response(status_code=204)
 
 
@@ -379,8 +295,7 @@ def api_remove_physical_reading_session(
 
 # Function Name: _session_log_for_entry
 # Description: Merges ebook + audiobook (from reading_sessions - already kept warm by
-#   library_check.get_or_fetch_reading_sessions on every book-detail/stats load, so this never
-#   calls Grimmory itself) and physical sessions into one newest-first log. `pages` uses the same
+#   sync, so this never calls Grimmory itself) and physical sessions into one newest-first log. `pages` uses the same
 #   estimation stat_tiles.build_collection_tiles's "Avg pages read" relies on
 #   (stat_tiles.session_page_delta) - exact for physical, an estimate for ebook, always None for
 #   audiobook (no page concept).
@@ -453,4 +368,5 @@ def api_remove_session_log_entry(
         # this can only exclude the session locally, never fix it upstream. Never resurrected by a
         # future resync (models.add_cached_reading_sessions never touches an existing row).
         soft_delete_cached_reading_session(db_connection, entry_id, session_id, source.upper())
+    library_check.recompute_entry(db_connection, entry_id)
     return Response(status_code=204)

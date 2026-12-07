@@ -17,7 +17,7 @@ from app import dates, hardcover, library_check, main, models
 from app.sources.grimmory import api as grimmory_api, auth as grimmory_auth
 from app.deps import COOKIE_NAME, sign_session_cookie
 from app.main import app
-from app.routes import search as search_routes, stats as stats_routes
+from app.routes import search as search_routes
 from app.metadata import SearchResult
 
 
@@ -52,6 +52,15 @@ def _make_user(name="Alice"):
     user = models.get_or_create_user(conn, name)
     conn.close()
     return user
+
+
+def _sync_sessions(user_id):
+    """What sync's last pass does: fetch each entry's sessions and recompute it."""
+    conn = models.get_connection()
+    for entry in models.list_tbr_entries_with_books(conn, user_id):
+        if entry.status != "wanted":
+            library_check.refresh_entry_sessions(conn, entry, "https://grimmory.example.com", "access-token")
+    conn.close()
 
 
 def _logged_in_client(client):
@@ -329,14 +338,8 @@ def test_api_shelf_wanted_includes_predicted_month_from_reading_pace(client):
     assert body["entries"][0]["predicted_month"] == "2026-01"
 
 
-def test_api_shelf_wanted_predicted_month_uses_book_detail_progress_not_elapsed_guess(client, monkeypatch):
-    # reading_progress_percent is only ever written by GET /api/book/{id} (see
-    # app/routes/books.py's api_book_detail), so this needs a real login (for a cached access token) rather than
-    # _logged_in_client's cookie-only shortcut.
-    monkeypatch.setattr(
-        grimmory_auth, "login", lambda username, password: ("fresh-access", "fake-refresh", 7200)
-    )
-    user_id = client.post("/api/login", json={"username": "Alice", "password": "hunter2"}).json()["id"]
+def test_api_shelf_wanted_predicted_month_uses_synced_progress_not_elapsed_guess(client, monkeypatch):
+    user_id = _logged_in_client(client).id
 
     conn = models.get_connection()
     # Pace-setting finished book: 10 pages in 1 day -> 10 pages/day.
@@ -348,7 +351,7 @@ def test_api_shelf_wanted_predicted_month_uses_book_detail_progress_not_elapsed_
 
     # Currently reading, started 5 days ago - the elapsed-days guess (10/day * 5 = 50 read, 150
     # remaining) would push the queue into February. Its real tracked progress (90%, only 20 pages
-    # left) must win once its book-detail page has computed and persisted it.
+    # left) must win once sync has stored it.
     reading_book = models.create_book(conn, title="In Progress")
     models.set_book_page_count(conn, reading_book.id, 200)
     models.set_book_grimmory_id(conn, reading_book.id, 42)
@@ -365,9 +368,7 @@ def test_api_shelf_wanted_predicted_month_uses_book_detail_progress_not_elapsed_
         "fetch_reading_sessions_for_book",
         lambda *a, **k: [{"id": 901, "startTime": "2026-01-19T00:00:00Z", "endProgress": 90.0}],
     )
-    detail = client.get(f"/api/book/{reading_entry.id}", params={"today": "2026-01-20"})
-    assert detail.status_code == 200
-    assert detail.json()["progress_percent"] == 90.0
+    _sync_sessions(user_id)  # sync stores the reading entry's real progress
 
     response = client.get("/api/shelf/wanted", params={"today": "2026-01-20"})
 
@@ -1020,6 +1021,7 @@ def test_api_book_detail_includes_physical_sessions_merged_into_reading_bucket(c
     )
     conn.close()
 
+    _sync_sessions(user.id)
     response = client.get(f"/api/book/{entry.id}")
 
     assert response.status_code == 200
@@ -1144,6 +1146,7 @@ def test_api_book_detail_includes_tiles_and_burndown(client, monkeypatch):
         ],
     )
 
+    _sync_sessions(user.id)
     response = client.get(f"/api/book/{entry.id}")
 
     assert response.status_code == 200
@@ -1187,6 +1190,7 @@ def test_api_book_detail_does_not_fall_back_to_audiobook_progress_percent_when_u
         ],
     )
 
+    _sync_sessions(user.id)
     response = client.get(f"/api/book/{entry.id}")
 
     assert response.status_code == 200
@@ -1239,6 +1243,7 @@ def test_api_book_detail_includes_paired_audiobook_stats(client, monkeypatch):
     monkeypatch.setattr(grimmory_auth, "get_valid_access_token", lambda conn, u: "access-token")
     monkeypatch.setattr(library_check, "fetch_reading_sessions_for_book", fake_sessions)
 
+    _sync_sessions(user.id)
     response = client.get(f"/api/book/{entry.id}")
 
     assert response.status_code == 200
@@ -1282,6 +1287,7 @@ def test_api_book_detail_burndown_merges_sessions_across_linked_editions(client,
     monkeypatch.setattr(grimmory_auth, "get_valid_access_token", lambda conn, u: "access-token")
     monkeypatch.setattr(library_check, "fetch_reading_sessions_for_book", fake_sessions)
 
+    _sync_sessions(user.id)
     response = client.get(f"/api/book/{entry.id}")
 
     assert response.status_code == 200
@@ -1336,6 +1342,7 @@ def test_api_book_detail_derives_started_at_from_earliest_of_any_linked_edition(
     monkeypatch.setattr(grimmory_auth, "get_valid_access_token", lambda conn, u: "access-token")
     monkeypatch.setattr(library_check, "fetch_reading_sessions_for_book", fake_sessions)
 
+    _sync_sessions(user.id)
     response = client.get(f"/api/book/{entry.id}")
 
     assert response.status_code == 200
@@ -1366,27 +1373,6 @@ def test_api_book_detail_pages_per_day_uses_client_today_not_server_utc(client, 
     # 10 elapsed days (Jan 1 - Jan 10 inclusive) -> 300 / 10 = 30 pages/day, computed from the
     # client-supplied today, not the mocked-UTC 2020 date.
     assert any(t["label"] == "Pages per day" and t["value"] == "30" for t in body["tiles"])
-
-
-def test_api_book_detail_evicts_rejected_access_token_on_fetch_failure(client, fake_grimmory):
-    # Regression test: a cached access token that Grimmory has actually rejected (revoked early,
-    # a signing-key rotation, anything our own cached deadline can't know about) must not keep
-    # getting handed back for up to ~2 hours - see grimmory_auth.evict_access_token.
-    user = _logged_in_client(client)
-    conn = models.get_connection()
-    book = models.create_book(conn, title="Dune")
-    models.set_book_grimmory_id(conn, book.id, 42)
-    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
-    models.set_grimmory_refresh_token(conn, user.id, "stored-refresh")
-    conn.close()
-
-    grimmory_auth.cache_access_token(user.id, "stale-rejected-token", 7200)
-    fake_grimmory.route("GET", "/api/v1/reading-sessions/book/42", status=401, json={})
-
-    response = client.get(f"/api/book/{entry.id}")
-
-    assert response.status_code == 200
-    assert grimmory_auth._access_token_cache.get(user.id) is None
 
 
 def test_api_book_detail_keeps_cached_access_token_on_transient_fetch_failure(client, fake_grimmory):
@@ -1454,71 +1440,57 @@ def test_api_stats_year_uses_client_today_not_server_utc(client, monkeypatch):
     assert body["finished_count"] == 1
 
 
-def test_api_stats_caches_session_fetches_within_ttl(client, monkeypatch):
-    # Session-derived tiles cost a Grimmory API call per finished book (see
-    # app/routes/stats.py's _cached_stats_tile_groups) - a second /api/stats call for the same user+year within
-    # the TTL must reuse the cached result rather than refetch.
+def test_api_pages_only_read_storage(client, monkeypatch):
     user = _logged_in_client(client)
     conn = models.get_connection()
     book = models.create_book(conn, title="Dune")
     models.set_book_grimmory_id(conn, book.id, 42)
     entry = models.add_tbr_entry(conn, user.id, book.id)
     year = date.today().year
-    models.set_tbr_entry_status(conn, entry.id, "finished", f"{year}-06-01T00:00:00+00:00")
+    models.set_tbr_entry_status(conn, entry.id, "finished", f"{year}-06-02T00:00:00+00:00")
+    models.set_tbr_entry_started_at(conn, entry.id, f"{year}-05-01", manual=True)
+    models.add_cached_reading_sessions(conn, entry.id, "EBOOK", [
+        {"id": 904, "startTime": f"{year}-06-01T10:00:00Z", "endProgress": 10.0, "progressDelta": 10.0, "durationSeconds": 600}
+    ])
     models.set_grimmory_refresh_token(conn, user.id, "stored-refresh")
+    before = [tuple(r) for r in conn.execute("SELECT * FROM tbr_entries")]
     conn.close()
 
-    monkeypatch.setattr(grimmory_auth, "get_valid_access_token", lambda conn, u: "access-token")
-    call_count = 0
+    def no_grimmory(*a, **k):
+        raise AssertionError("a page called Grimmory")
 
-    def fake_sessions(base_url, token, book_id):
-        nonlocal call_count
-        call_count += 1
-        return [
-            {"id": 904, "startTime": f"{year}-06-01T10:00:00Z", "endProgress": 10.0, "progressDelta": 10.0, "durationSeconds": 600}
-        ]
+    monkeypatch.setattr(grimmory_auth, "get_valid_access_token", no_grimmory)
+    monkeypatch.setattr(library_check, "fetch_reading_sessions_for_book", no_grimmory)
 
-    monkeypatch.setattr(library_check, "fetch_reading_sessions_for_book", fake_sessions)
-    stats_routes._stats_session_cache.clear()
+    detail = client.get(f"/api/book/{entry.id}")
+    stats = client.get("/api/stats")
+    calendar = client.get("/api/calendar", params={"month": f"{year}-06"})
 
-    first = client.get("/api/stats")
-    second = client.get("/api/stats")
-
-    assert first.status_code == 200 and second.status_code == 200
-    assert first.json()["tile_groups"] == second.json()["tile_groups"]
-    assert call_count == 1
+    assert detail.status_code == stats.status_code == calendar.status_code == 200
+    assert any(t["label"] == "Reading Days" for t in detail.json()["tiles"])
+    conn = models.get_connection()
+    assert [tuple(r) for r in conn.execute("SELECT * FROM tbr_entries")] == before
+    conn.close()
 
 
-def test_api_stats_refetches_sessions_after_ttl_expires(client, monkeypatch):
+def test_api_adding_a_physical_session_rederives_started_at(client):
     user = _logged_in_client(client)
     conn = models.get_connection()
     book = models.create_book(conn, title="Dune")
-    models.set_book_grimmory_id(conn, book.id, 42)
-    entry = models.add_tbr_entry(conn, user.id, book.id)
-    year = date.today().year
-    # Finished just now, so the session cache isn't locked final and only the TTL is under test.
-    models.set_tbr_entry_status(conn, entry.id, "finished", datetime.now(timezone.utc).isoformat())
-    models.set_grimmory_refresh_token(conn, user.id, "stored-refresh")
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    models.set_tbr_entry_started_at(conn, entry.id, "2026-03-01T00:00:00+00:00")
+    models.set_tbr_entry_owns_physical(conn, entry.id, True)
     conn.close()
 
-    monkeypatch.setattr(grimmory_auth, "get_valid_access_token", lambda conn, u: "access-token")
-    call_count = 0
+    response = client.post(
+        f"/api/tbr/{entry.id}/physical-sessions",
+        json={"start_time": "2026-02-10T20:00:00Z", "end_time": "2026-02-10T21:00:00Z", "start_page": 0, "end_page": 30},
+    )
 
-    def fake_sessions(base_url, token, book_id):
-        nonlocal call_count
-        call_count += 1
-        return [
-            {"id": 905, "startTime": f"{year}-06-01T10:00:00Z", "endProgress": 10.0, "progressDelta": 10.0, "durationSeconds": 600}
-        ]
-
-    monkeypatch.setattr(library_check, "fetch_reading_sessions_for_book", fake_sessions)
-    monkeypatch.setattr(stats_routes, "_STATS_SESSION_CACHE_TTL_SECONDS", 0)
-    stats_routes._stats_session_cache.clear()
-
-    client.get("/api/stats")
-    client.get("/api/stats")
-
-    assert call_count == 2
+    assert response.status_code in (200, 201)
+    conn = models.get_connection()
+    assert models.get_tbr_entry(conn, entry.id).started_at.startswith("2026-02-10")
+    conn.close()
 
 
 def test_api_calendar_places_reading_span_on_grid(client):

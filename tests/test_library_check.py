@@ -49,6 +49,8 @@ class FakeClient:
 
     def get(self, path, params=None, headers=None):
         self.get_calls.append({"path": path, "params": params, "headers": headers})
+        if "/reading-sessions/" in path:
+            return FakeResponse({"content": [], "page": {"totalPages": 0}}, 200)
         return FakeResponse(self.books_payload, self.books_status)
 
 
@@ -97,7 +99,7 @@ class RoutingFakeClient:
         return False
 
     def get(self, path, params=None, headers=None):
-        if path == grimmory_api.BOOKS_PATH:
+        if path == grimmory_api.BOOKS_PATH or "/reading-sessions/" in path:
             return self._books_client.get(path, params=params, headers=headers)
         return self._cover_response
 

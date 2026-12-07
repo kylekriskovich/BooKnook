@@ -645,3 +645,24 @@ def burndown_day_span(points: list[tuple[date, int]]) -> int:
     if len(points) < 2:
         return 0
     return (points[-1][0] - points[0][0]).days
+
+
+def progress_and_estimated_page(
+    entry, session_lists: list[list[dict]], fallback_percents: list["float | None"]
+):
+    """Max of each linked edition's latest tracked progress, falling back to its synced percentage
+    when session data is empty (Decision 5). `session_lists`/`fallback_percents` are parallel
+    per-edition lists."""
+    if entry.status != "reading":
+        return None, None
+    candidates = []
+    for sessions, fallback in zip(session_lists, fallback_percents):
+        progress = latest_progress(sessions)
+        candidates.append(progress if progress is not None else fallback)
+    progress_percent = unified_latest_progress(candidates)
+    estimated_page = (
+        round(progress_percent / 100 * entry.book.page_count)
+        if progress_percent is not None and entry.book.page_count
+        else None
+    )
+    return progress_percent, estimated_page
