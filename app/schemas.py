@@ -261,7 +261,6 @@ class AdminOut(BaseModel):
 
 
 class LibrarySettingsOut(BaseModel):
-    base_url: Optional[str] = None
     username: Optional[str] = None
     password_set: bool
     sync_interval_minutes: int
@@ -370,7 +369,6 @@ class CalendarViewPreferenceIn(BaseModel):
 
 
 class LibrarySettingsIn(BaseModel):
-    base_url: str = ""
     username: str = ""
     password: str = ""
     sync_interval_minutes: int = 60

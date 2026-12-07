@@ -941,11 +941,6 @@ export interface components {
         /** LibrarySettingsIn */
         LibrarySettingsIn: {
             /**
-             * Base Url
-             * @default
-             */
-            base_url: string;
-            /**
              * Username
              * @default
              */
@@ -963,8 +958,6 @@ export interface components {
         };
         /** LibrarySettingsOut */
         LibrarySettingsOut: {
-            /** Base Url */
-            base_url?: string | null;
             /** Username */
             username?: string | null;
             /** Password Set */

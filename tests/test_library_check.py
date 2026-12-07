@@ -153,10 +153,10 @@ def stub_shelf_sync(monkeypatch):
 
 
 @pytest.fixture
-def configured_settings(conn):
+def configured_settings(conn, monkeypatch):
+    monkeypatch.setenv("GRIMMORY_BASE_URL", "https://grimmory.example.com")
     models.set_library_settings(
         conn,
-        base_url="https://grimmory.example.com",
         username="tbr-sync",
         password="hunter2",
         sync_interval_minutes=60,
@@ -2111,3 +2111,10 @@ def test_sync_user_reading_status_raises_when_user_deleted_mid_sync(conn, monkey
     # every caller already catches - not an AttributeError from a later `user.*` read.
     with pytest.raises(library_check.LibraryCheckUnavailable):
         library_check.sync_user_reading_status(conn, 999999, "https://grimmory.example.com", "token")
+
+
+def test_is_configured_false_without_grimmory_base_url_env(conn, configured_settings, monkeypatch):
+    # The sync account's address comes only from GRIMMORY_BASE_URL now.
+    monkeypatch.delenv("GRIMMORY_BASE_URL")
+
+    assert library_check.is_configured(conn) is False

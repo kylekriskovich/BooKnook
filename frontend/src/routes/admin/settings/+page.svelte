@@ -9,8 +9,6 @@
 	let settings = $state(data.settings);
 
 	// svelte-ignore state_referenced_locally
-	let libraryBaseUrl = $state(settings.library_settings?.base_url ?? '');
-	// svelte-ignore state_referenced_locally
 	let libraryUsername = $state(settings.library_settings?.username ?? '');
 	let libraryPassword = $state('');
 	// svelte-ignore state_referenced_locally
@@ -26,7 +24,6 @@
 			settings = unwrap(
 				await api.POST('/api/admin/settings', {
 					body: {
-						base_url: libraryBaseUrl,
 						username: libraryUsername,
 						password: libraryPassword,
 						sync_interval_minutes: syncIntervalMinutes
@@ -84,13 +81,9 @@
 
 <div class="settings-section">
 	<div class="settings-section-title">Library cross-check</div>
-	<p class="empty-state">Flags which TBR books are already in the library. Leave blank to disable.</p>
+	<p class="empty-state">Flags which TBR books are already in the library, using the Grimmory server set in GRIMMORY_BASE_URL. Leave blank to disable.</p>
 
 	<form class="settings-form" onsubmit={saveLibrary}>
-		<label>
-			Grimmory base URL
-			<input type="url" placeholder="https://grimmory.example.com" bind:value={libraryBaseUrl} />
-		</label>
 		<label>
 			Username
 			<input type="text" bind:value={libraryUsername} />

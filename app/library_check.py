@@ -10,7 +10,7 @@ from rapidfuzz import fuzz
 
 from app import grimmory_auth
 from app.dates import parse_instant
-from app.sources.grimmory.client import LOGIN_PATH, GrimmoryClient, GrimmoryError
+from app.sources.grimmory.client import LOGIN_PATH, GrimmoryClient, GrimmoryError, configured_base_url
 from app.models import (
     Book,
     LibraryCatalogEntry,
@@ -48,8 +48,8 @@ from app.models import (
 
 logger = logging.getLogger(__name__)
 
-# Grimmory REST API client + book matching for the library cross-check (phase 2). Connection
-# settings live in the library_settings SQLite table, editable at /admin/settings.
+# Grimmory catalog sync + book matching for the library cross-check. The sync account's
+# credentials live in the library_settings table (/admin/settings); its URL is GRIMMORY_BASE_URL.
 
 BOOKS_PATH = "/api/v1/books"
 BOOK_PATH = "/api/v1/books/{book_id}"
@@ -107,17 +107,16 @@ def _is_audiobook(book: dict) -> bool:
 LibraryCheckUnavailable = GrimmoryError
 
 # Function Name: _config
-# Description: Reads the Grimmory connection settings, if fully configured.
+# Description: Reads the sync account's connection settings, if fully configured.
 # Parameters:
 # - db_connection: Database connection.
 # Returns: (base_url, username, password) tuple, or None if not configured.
 def _config(db_connection) -> Optional[tuple[str, str, str]]:
+    base_url = configured_base_url()
     settings = get_library_settings(db_connection)
-    if settings is None:
+    if not (base_url and settings and settings.username and settings.password):
         return None
-    if not (settings.base_url and settings.username and settings.password):
-        return None
-    return settings.base_url.rstrip("/"), settings.username, settings.password
+    return base_url.rstrip("/"), settings.username, settings.password
 
 # Function Name: is_configured
 # Description: Checks whether the Grimmory library-check connection is configured.
@@ -1088,7 +1087,6 @@ def _sync_all_user_reading_status(db_connection) -> None:
             sync_user_reading_status(db_connection, user.id, base_url, access_token)
         except LibraryCheckUnavailable as exc:
             # One user's failure never blocks the others.
-            grimmory_auth.evict_on_rejection(access_token, exc)
             logger.exception("Background reading-status sync failed for user_id=%s", user.id)
 
 # Function Name: _run_sync_cycle

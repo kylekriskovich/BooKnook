@@ -174,7 +174,7 @@ def test_api_home_entry_flags_paired_audiobook_availability(client):
     user = _logged_in_client(client)
     conn = models.get_connection()
     models.set_library_settings(
-        conn, base_url="https://grimmory.example.com", username="tbr-sync", password="hunter2",
+        conn, username="tbr-sync", password="hunter2",
         sync_interval_minutes=60,
     )
     paired_book = models.create_book(conn, title="Dune", author="Frank Herbert")
@@ -1371,7 +1371,7 @@ def test_api_book_detail_pages_per_day_uses_client_today_not_server_utc(client, 
     assert any(t["label"] == "Pages per day" and t["value"] == "30" for t in body["tiles"])
 
 
-def test_api_book_detail_evicts_rejected_access_token_on_fetch_failure(client, monkeypatch):
+def test_api_book_detail_evicts_rejected_access_token_on_fetch_failure(client, fake_grimmory):
     # Regression test: a cached access token that Grimmory has actually rejected (revoked early,
     # a signing-key rotation, anything our own cached deadline can't know about) must not keep
     # getting handed back for up to ~2 hours - see grimmory_auth.evict_access_token.
@@ -1384,13 +1384,7 @@ def test_api_book_detail_evicts_rejected_access_token_on_fetch_failure(client, m
     conn.close()
 
     grimmory_auth.cache_access_token(user.id, "stale-rejected-token", 7200)
-
-    def fail(*a, **k):
-        raise library_check.LibraryCheckUnavailable(
-            "Grimmory API request failed: 401", status_code=401
-        )
-
-    monkeypatch.setattr(library_check, "fetch_reading_sessions_for_book", fail)
+    fake_grimmory.route("GET", "/api/v1/reading-sessions/book/42", status=401, json={})
 
     response = client.get(f"/api/book/{entry.id}")
 
@@ -1398,10 +1392,10 @@ def test_api_book_detail_evicts_rejected_access_token_on_fetch_failure(client, m
     assert grimmory_auth._access_token_cache.get(user.id) is None
 
 
-def test_api_book_detail_keeps_cached_access_token_on_transient_fetch_failure(client, monkeypatch):
+def test_api_book_detail_keeps_cached_access_token_on_transient_fetch_failure(client, fake_grimmory):
     # A transient failure (5xx, timeout, connection error) doesn't mean the token itself is bad -
     # evicting it here would just force an unnecessary refresh-token rotation on the next request.
-    # See LibraryCheckUnavailable.is_auth_rejection.
+    # See GrimmoryError.is_auth_rejection.
     user = _logged_in_client(client)
     conn = models.get_connection()
     book = models.create_book(conn, title="Dune")
@@ -1411,11 +1405,7 @@ def test_api_book_detail_keeps_cached_access_token_on_transient_fetch_failure(cl
     conn.close()
 
     grimmory_auth.cache_access_token(user.id, "still-good-token", 7200)
-
-    def fail(*a, **k):
-        raise library_check.LibraryCheckUnavailable("Grimmory API request failed: 503")
-
-    monkeypatch.setattr(library_check, "fetch_reading_sessions_for_book", fail)
+    fake_grimmory.route("GET", "/api/v1/reading-sessions/book/42", status=503, json={})
 
     response = client.get(f"/api/book/{entry.id}")
 
@@ -2020,7 +2010,7 @@ def test_api_admin_needed_entry_exposes_book_id(client):
 def _configure_library_check():
     conn = models.get_connection()
     models.set_library_settings(
-        conn, base_url="https://grimmory.example.com", username="tbr-sync", password="hunter2",
+        conn, username="tbr-sync", password="hunter2",
         sync_interval_minutes=60,
     )
     conn.close()
@@ -2498,7 +2488,7 @@ def test_api_admin_library_search_works_without_login(client):
 def test_api_admin_settings_never_leaks_stored_passwords(client):
     conn = models.get_connection()
     models.set_library_settings(
-        conn, base_url="https://old.example.com", username="tbr-sync", password="hunter2", sync_interval_minutes=30
+        conn, username="tbr-sync", password="hunter2", sync_interval_minutes=30
     )
     models.set_grimmory_admin_settings(conn, username="admin", password="adminpass")
     models.set_search_settings(conn, hardcover_api_key="secret-key")
@@ -2520,17 +2510,16 @@ def test_api_admin_settings_never_leaks_stored_passwords(client):
 def test_api_admin_settings_save_blank_password_keeps_existing_password(client):
     conn = models.get_connection()
     models.set_library_settings(
-        conn, base_url="https://old.example.com", username="tbr-sync", password="hunter2", sync_interval_minutes=30
+        conn, username="tbr-sync", password="hunter2", sync_interval_minutes=30
     )
     conn.close()
 
     response = client.post(
         "/api/admin/settings",
-        json={"base_url": "https://new.example.com", "username": "tbr-sync", "sync_interval_minutes": 45},
+        json={"username": "tbr-sync", "sync_interval_minutes": 45},
     )
 
     assert response.status_code == 200
-    assert response.json()["library_settings"]["base_url"] == "https://new.example.com"
     conn = models.get_connection()
     settings = models.get_library_settings(conn)
     conn.close()

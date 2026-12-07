@@ -359,8 +359,8 @@ def _fetch_sessions_by_entry_id(db_connection, user: User, entries: list) -> dic
                     db_connection, entry.id, entry.status, "EBOOK", base_url, access_token,
                     entry.book.grimmory_book_id,
                 )
-            except LibraryCheckUnavailable as exc:
-                grimmory_auth.evict_on_rejection(access_token, exc)
+            except LibraryCheckUnavailable:
+                pass  # logged by GrimmoryClient
         if entry.owns_physical:
             sessions = sessions + [
                 stat_tiles.physical_session_to_grimmory_shape(s, entry.physical_page_count)
@@ -392,8 +392,8 @@ def _fetch_stats_page_sessions(db_connection, user: User, entries: list) -> dict
                         db_connection, entry.id, entry.status, "EBOOK", base_url, access_token,
                         entry.book.grimmory_book_id,
                     )
-                except LibraryCheckUnavailable as exc:
-                    grimmory_auth.evict_on_rejection(access_token, exc)
+                except LibraryCheckUnavailable:
+                    pass  # logged by GrimmoryClient
             audiobook_grimmory_id = None
             if entry.book.grimmory_book_id is not None:
                 linked = get_linked_editions_for_ebook(db_connection, entry.book.grimmory_book_id)
@@ -407,8 +407,8 @@ def _fetch_stats_page_sessions(db_connection, user: User, entries: list) -> dict
                         db_connection, entry.id, entry.status, "AUDIOBOOK", base_url, access_token,
                         audiobook_grimmory_id,
                     )
-                except LibraryCheckUnavailable as exc:
-                    grimmory_auth.evict_on_rejection(access_token, exc)
+                except LibraryCheckUnavailable:
+                    pass  # logged by GrimmoryClient
         physical_sessions = (
             [
                 stat_tiles.physical_session_to_grimmory_shape(s, entry.physical_page_count)
@@ -703,7 +703,6 @@ def api_login(payload: schemas.LoginIn, db_connection: sqlite3.Connection = Depe
         try:
             library_check.sync_user_reading_status(db_connection, user.id, base_url, access_token)
         except LibraryCheckUnavailable as exc:
-            grimmory_auth.evict_on_rejection(access_token, exc)
             logger.exception("Grimmory reading-status sync failed")
 
     response = JSONResponse(_to_me_out(user).model_dump(mode="json"))
@@ -847,16 +846,16 @@ def api_book_detail(
                     db_connection, entry.id, entry.status, "EBOOK", base_url, access_token,
                     entry.book.grimmory_book_id,
                 )
-            except LibraryCheckUnavailable as exc:
-                grimmory_auth.evict_on_rejection(access_token, exc)
+            except LibraryCheckUnavailable:
+                pass  # logged by GrimmoryClient
         if audiobook_grimmory_id is not None:
             try:
                 audiobook_sessions = library_check.get_or_fetch_reading_sessions(
                     db_connection, entry.id, entry.status, "AUDIOBOOK", base_url, access_token,
                     audiobook_grimmory_id,
                 )
-            except LibraryCheckUnavailable as exc:
-                grimmory_auth.evict_on_rejection(access_token, exc)
+            except LibraryCheckUnavailable:
+                pass  # logged by GrimmoryClient
 
     # Manually-logged physical sessions (Decisions 7-9), converted to the same Grimmory-shaped
     # dict so nothing downstream needs to know they didn't come from Grimmory.
@@ -1091,7 +1090,6 @@ def api_settings_sync(
         try:
             library_check.sync_user_reading_status(db_connection, user.id, base_url, access_token)
         except LibraryCheckUnavailable as exc:
-            grimmory_auth.evict_on_rejection(access_token, exc)
             error = str(exc)
 
     return schemas.SyncResultOut(error=error)
@@ -1114,7 +1112,6 @@ def api_settings_shelves(
         own_id = grimmory_auth.get_own_grimmory_user_id(base_url, access_token)
         shelves = library_check.list_own_shelves(base_url, access_token, own_id)
     except LibraryCheckUnavailable as exc:
-        grimmory_auth.evict_on_rejection(access_token, exc)
         return schemas.ShelfOptionsOut(shelves=[], error=str(exc))
 
     return schemas.ShelfOptionsOut(
@@ -1309,8 +1306,8 @@ def api_remove_from_tbr(
                         {book.grimmory_book_id},
                         shelves_to_unassign={user.want_to_read_shelf_id},
                     )
-                except LibraryCheckUnavailable as exc:
-                    grimmory_auth.evict_on_rejection(access_token, exc)
+                except LibraryCheckUnavailable:
+                    pass  # logged by GrimmoryClient
         remove_tbr_entry(db_connection, entry_id)
     return Response(status_code=204)
 
@@ -1348,8 +1345,8 @@ def api_set_tbr_dates(
                         grimmory_auth.update_book_finished_date(
                             base_url, access_token, book.grimmory_book_id, finished_date
                         )
-                    except LibraryCheckUnavailable as exc:
-                        grimmory_auth.evict_on_rejection(access_token, exc)
+                    except LibraryCheckUnavailable:
+                        pass  # logged by GrimmoryClient
     elif entry.status == "finished":
         set_tbr_entry_finished_at(db_connection, entry_id, None)
 
@@ -1791,7 +1788,6 @@ def api_admin_settings(db_connection: sqlite3.Connection = Depends(get_db)):
     admin_credentials = get_grimmory_admin_settings(db_connection)
     return schemas.AdminSettingsOut(
         library_settings=schemas.LibrarySettingsOut(
-            base_url=settings.base_url,
             username=settings.username,
             password_set=bool(settings.password),
             sync_interval_minutes=settings.sync_interval_minutes,
@@ -1818,7 +1814,6 @@ def api_admin_settings_save(
     resolved_password = _keep_if_blank(payload.password, existing.password if existing else None)
     set_library_settings(
         db_connection,
-        base_url=payload.base_url or None,
         username=payload.username or None,
         password=resolved_password,
         sync_interval_minutes=payload.sync_interval_minutes,

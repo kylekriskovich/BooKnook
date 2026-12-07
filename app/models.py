@@ -133,7 +133,6 @@ class LibrarySyncState:
 
 @dataclass
 class LibrarySettings:
-    base_url: Optional[str]
     username: Optional[str]
     password: Optional[str]
     sync_interval_minutes: int
@@ -1048,7 +1047,6 @@ def get_library_settings(db_connection: sqlite3.Connection) -> Optional[LibraryS
     if row is None:
         return None
     return LibrarySettings(
-        base_url=row["base_url"],
         username=row["username"],
         password=row["password"],
         sync_interval_minutes=row["sync_interval_minutes"],
@@ -1057,7 +1055,6 @@ def get_library_settings(db_connection: sqlite3.Connection) -> Optional[LibraryS
 
 def set_library_settings(
     db_connection: sqlite3.Connection,
-    base_url: Optional[str],
     username: Optional[str],
     password: Optional[str],
     sync_interval_minutes: int,
@@ -1066,7 +1063,6 @@ def set_library_settings(
         db_connection,
         "library_settings",
         {
-            "base_url": base_url,
             "username": username,
             "password": password,
             "sync_interval_minutes": sync_interval_minutes,

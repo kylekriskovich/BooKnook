@@ -12,12 +12,12 @@ from collections import defaultdict
 from datetime import date
 from typing import Optional
 
-from app.sources.grimmory.client import LOGIN_PATH, GrimmoryClient, GrimmoryError
+from app.sources.grimmory import client as grimmory_client
+from app.sources.grimmory.client import GRIMMORY_BASE_URL_ENV, LOGIN_PATH, GrimmoryClient, GrimmoryError
 from app.models import User, get_grimmory_admin_settings, get_user, set_grimmory_refresh_token
 
 logger = logging.getLogger(__name__)
 
-GRIMMORY_BASE_URL_ENV = "GRIMMORY_BASE_URL"
 REFRESH_PATH = "/api/v1/auth/refresh"
 BOOK_PROGRESS_PATH = "/api/v1/books/progress"
 USERS_PATH = "/api/v1/users"
@@ -95,21 +95,13 @@ def evict_access_token(access_token: str) -> None:
             _access_token_cache.pop(user_id, None)
 
 
-# Function Name: evict_on_rejection
-# Description: Evicts access_token if exc is a Grimmory auth rejection (401/403) - the
-#   "should I evict" check repeated in every except GrimmoryError block that has an
-#   access_token in hand.
-# Parameters:
-# - access_token (str): The access token that was in use when exc was raised.
-# - exc (GrimmoryError): The caught exception.
-# Returns: None
-def evict_on_rejection(access_token: str, exc: GrimmoryError) -> None:
-    if exc.is_auth_rejection:
-        evict_access_token(access_token)
-
-
 class GrimmoryLoginError(Exception):
-    """Raised on any login/refresh failure. Message is safe to show directly to the user."""
+    """Raised on any login/refresh failure. Message is safe to show directly to the user.
+    rejected is False when Grimmory was unreachable or errored, so the stored session is still good."""
+
+    def __init__(self, message: str, rejected: bool = True):
+        super().__init__(message)
+        self.rejected = rejected
 
 
 # --- regular-user login/session ---
@@ -151,8 +143,8 @@ def refresh(base_url: str, refresh_token: str) -> tuple[str, str, Optional[int]]
             REFRESH_PATH, action="token refresh", json={"refreshToken": refresh_token}
         ).json()
     except GrimmoryError as exc:
-        if exc.status_code is None:
-            raise GrimmoryLoginError("Couldn't reach Grimmory — try again shortly") from exc
+        if exc.status_code is None or exc.status_code >= 500:
+            raise GrimmoryLoginError("Couldn't reach Grimmory — try again shortly", rejected=False) from exc
         raise GrimmoryLoginError("Grimmory session expired") from exc
     return body["accessToken"], body["refreshToken"], body.get("expires")
 
@@ -189,7 +181,9 @@ def get_valid_access_token(db_connection, user: User) -> Optional[str]:
             access_token, new_refresh_token, expires_in = refresh(
                 base_url, current.grimmory_refresh_token
             )
-        except GrimmoryLoginError:
+        except GrimmoryLoginError as exc:
+            if not exc.rejected:
+                return None  # Grimmory unreachable: keep the stored session for next time
             set_grimmory_refresh_token(db_connection, user.id, None)
             user.grimmory_refresh_token = None
             with _cache_lock:
@@ -375,3 +369,6 @@ def sync_restriction_level(
         )
 
     put_content_restrictions(base_url, admin_token, user_id, kept)
+
+
+grimmory_client.on_token_rejected = evict_access_token

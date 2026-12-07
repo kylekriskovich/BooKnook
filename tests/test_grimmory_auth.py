@@ -310,6 +310,35 @@ def test_get_valid_access_token_clears_stored_token_on_rejection(base_url, conn,
     assert row["grimmory_refresh_token"] is None
 
 
+@pytest.mark.parametrize("outage", ["unreachable", "server_error"])
+def test_get_valid_access_token_keeps_stored_token_when_grimmory_is_down(base_url, conn, fake_grimmory, outage):
+    # A Grimmory outage must not log the user out: the refresh token was never rejected.
+    created = get_or_create_user(conn, "kyle")
+    set_grimmory_refresh_token(conn, created.id, "good-refresh")
+    user = User(id=created.id, name="kyle", grimmory_refresh_token="good-refresh")
+
+    def down(request):
+        if outage == "unreachable":
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(502, text="Bad Gateway")
+
+    fake_grimmory.route("POST", "/api/v1/auth/refresh", handler=down)
+
+    assert grimmory_auth.get_valid_access_token(conn, user) is None
+    row = conn.execute("SELECT grimmory_refresh_token FROM users WHERE id = ?", (created.id,)).fetchone()
+    assert row["grimmory_refresh_token"] == "good-refresh"
+
+
+def test_rejected_token_is_evicted_by_the_client_itself(fake_grimmory):
+    grimmory_auth.cache_access_token(1, "the-token", 7200)
+    fake_grimmory.route("GET", "/api/v1/books", status=401, json={})
+
+    with pytest.raises(GrimmoryError):
+        library_check.fetch_user_books("https://grimmory.example.com", "the-token")
+
+    assert grimmory_auth._access_token_cache.get(1) is None
+
+
 def test_get_valid_access_token_uses_fresh_db_token_not_stale_caller_object(
     base_url, conn, monkeypatch
 ):

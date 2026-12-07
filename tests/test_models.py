@@ -293,13 +293,11 @@ def test_get_library_settings_unset_returns_none(conn):
 def test_set_and_get_library_settings_round_trips(conn):
     models.set_library_settings(
         conn,
-        base_url="https://grimmory.example.com",
         username="tbr-sync",
         password="hunter2",
         sync_interval_minutes=30,
     )
     settings = models.get_library_settings(conn)
-    assert settings.base_url == "https://grimmory.example.com"
     assert settings.username == "tbr-sync"
     assert settings.password == "hunter2"
     assert settings.sync_interval_minutes == 30
@@ -307,13 +305,12 @@ def test_set_and_get_library_settings_round_trips(conn):
 
 def test_set_library_settings_upserts(conn):
     models.set_library_settings(
-        conn, base_url="https://a.example.com", username="a", password="a", sync_interval_minutes=60
+        conn, username="a", password="a", sync_interval_minutes=60
     )
     models.set_library_settings(
-        conn, base_url="https://b.example.com", username="b", password="b", sync_interval_minutes=15
+        conn, username="b", password="b", sync_interval_minutes=15
     )
     settings = models.get_library_settings(conn)
-    assert settings.base_url == "https://b.example.com"
     assert settings.username == "b"
     assert settings.sync_interval_minutes == 15
 

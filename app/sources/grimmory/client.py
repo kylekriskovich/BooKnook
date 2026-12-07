@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 
@@ -14,10 +15,20 @@ DEFAULT_TIMEOUT_SECONDS = 10.0
 
 LOGIN_PATH = "/api/v1/auth/login"
 
+# The one place Grimmory's address is configured, for every account BooKnook uses.
+GRIMMORY_BASE_URL_ENV = "GRIMMORY_BASE_URL"
+
+
+def configured_base_url() -> Optional[str]:
+    return os.environ.get(GRIMMORY_BASE_URL_ENV) or None
+
 # Error responses are logged with their body, cut to this many bytes before decoding.
 _ERROR_BODY_LOG_LIMIT_BYTES = 500
 
 _START_TIME_KEY = "booknook_request_start"
+
+# Called with a token Grimmory rejected (401/403) so it stops being reused; set by grimmory_auth.
+on_token_rejected: Optional[Callable[[str], None]] = None
 
 
 class GrimmoryError(Exception):
@@ -109,7 +120,10 @@ class GrimmoryClient:
         except httpx.HTTPError as exc:
             if not isinstance(exc, httpx.HTTPStatusError):  # status errors were logged by _on_response
                 logger.warning("Grimmory %s failed: %s", action, exc)
-            raise GrimmoryError.from_http_error(exc, f"Grimmory API request failed: {exc}") from exc
+            error = GrimmoryError.from_http_error(exc, f"Grimmory API request failed: {exc}")
+            if error.is_auth_rejection and self.token and on_token_rejected is not None:
+                on_token_rejected(self.token)
+            raise error from exc
 
     def get_json(self, path: str, *, action: str, params: Optional[dict] = None) -> Any:
         return self.request("GET", path, action=action, params=params).json()
