@@ -54,6 +54,12 @@ def _make_user(name="Alice"):
     return user
 
 
+def _set_pace(conn, entry_id, pages_per_day, today):
+    """Ledger rows giving a pace of pages_per_day over the default last-90-days window."""
+    from app.domain.ledger import LedgerDay
+    models.replace_daily_reading(conn, entry_id, [LedgerDay(today, pages_per_day * 90, 0)])
+
+
 def _sync_sessions(user_id):
     """What sync's last pass does: fetch each entry's sessions and recompute it."""
     conn = models.get_connection()
@@ -318,12 +324,10 @@ def test_api_shelf_finished_uses_client_today_not_server_utc(client, monkeypatch
 def test_api_shelf_wanted_includes_predicted_month_from_reading_pace(client):
     user = _logged_in_client(client)
     conn = models.get_connection()
-    # Pace-setting finished book: 100 pages in 1 day -> 100 pages/day.
     pace_book = models.create_book(conn, title="Pace Setter")
-    models.set_book_page_count(conn, pace_book.id, 100)
     pace_entry = models.add_tbr_entry(conn, user.id, pace_book.id)
-    models.set_tbr_entry_started_at(conn, pace_entry.id, "2026-01-01")
     models.set_tbr_entry_status(conn, pace_entry.id, "finished", "2026-01-01T18:00:00Z")
+    _set_pace(conn, pace_entry.id, 100, date(2026, 1, 1))
 
     queued_book = models.create_book(conn, title="Next Up")
     models.set_book_page_count(conn, queued_book.id, 300)
@@ -342,11 +346,8 @@ def test_api_shelf_wanted_predicted_month_uses_synced_progress_not_elapsed_guess
     user_id = _logged_in_client(client).id
 
     conn = models.get_connection()
-    # Pace-setting finished book: 10 pages in 1 day -> 10 pages/day.
     pace_book = models.create_book(conn, title="Pace Setter")
-    models.set_book_page_count(conn, pace_book.id, 10)
     pace_entry = models.add_tbr_entry(conn, user_id, pace_book.id)
-    models.set_tbr_entry_started_at(conn, pace_entry.id, "2026-01-20")
     models.set_tbr_entry_status(conn, pace_entry.id, "finished", "2026-01-20T18:00:00Z")
 
     # Currently reading, started 5 days ago - the elapsed-days guess (10/day * 5 = 50 read, 150
@@ -369,6 +370,9 @@ def test_api_shelf_wanted_predicted_month_uses_synced_progress_not_elapsed_guess
         lambda *a, **k: [{"id": 901, "startTime": "2026-01-19T00:00:00Z", "endProgress": 90.0}],
     )
     _sync_sessions(user_id)  # sync stores the reading entry's real progress
+    conn = models.get_connection()
+    _set_pace(conn, pace_entry.id, 10, date(2026, 1, 20))
+    conn.close()
 
     response = client.get("/api/shelf/wanted", params={"today": "2026-01-20"})
 
@@ -2572,3 +2576,48 @@ def test_api_me_lists_no_capabilities_without_a_library_server(client, monkeypat
     monkeypatch.delenv("GRIMMORY_BASE_URL")
 
     assert client.get("/api/me").json()["capabilities"] == []
+
+
+def test_api_settings_pace_window_changes_the_pace_used(client):
+    user = _logged_in_client(client)
+    conn = models.get_connection()
+    book = models.create_book(conn, title="Dune")
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    from app.domain.ledger import LedgerDay
+    models.replace_daily_reading(conn, entry.id, [
+        LedgerDay(date(2026, 12, 6), 300.0, 0),   # inside the last 30 days
+        LedgerDay(date(2026, 8, 1), 1500.0, 0),   # this year, outside the last 90 days
+    ])
+    conn.close()
+    today = {"today": "2026-12-07"}
+
+    assert client.get("/api/settings", params=today).json()["pace"] == {
+        "pages_per_day": round(300 / 90, 1), "window": "last_90", "label": "last 90 days",
+    }
+    response = client.post("/api/settings/pace", params=today, json={"window": "last_30"})
+    assert response.json()["pages_per_day"] == 10.0
+    assert client.get("/api/settings", params=today).json()["pace_window"] == "last_30"
+    assert client.post("/api/settings/pace", json={"window": "weekly"}).status_code == 422
+
+
+def test_api_book_detail_estimates_finish_from_the_readers_pace(client):
+    user = _logged_in_client(client)
+    conn = models.get_connection()
+    book = models.create_book(conn, title="Dune")
+    models.set_book_page_count(conn, book.id, 300)
+    models.set_book_grimmory_id(conn, book.id, 42)
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    models.add_cached_reading_sessions(conn, entry.id, "EBOOK", [
+        {"id": 1, "startTime": "2026-12-01T10:00:00Z", "endProgress": 40.0, "progressDelta": 40.0, "durationSeconds": 600},
+    ])
+    library_check.recompute_entry(conn, entry.id)
+    from app.domain.ledger import LedgerDay
+    other = models.add_tbr_entry(conn, user.id, models.create_book(conn, title="Emma").id, status="finished")
+    models.replace_daily_reading(conn, other.id, [LedgerDay(date(2026, 12, 1), 20 * 90 - 120, 0)])
+    conn.close()
+
+    tiles = client.get(f"/api/book/{entry.id}", params={"today": "2026-12-07"}).json()["tiles"]
+
+    finish = next(t for t in tiles if t["label"] == "Estimated Completion")
+    # 180 pages left at 20 pages/day (1800 pages in the last 90 days) = 9 days.
+    assert finish["value"] == "Dec 16, 2026"

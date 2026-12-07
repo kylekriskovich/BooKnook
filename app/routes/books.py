@@ -29,7 +29,7 @@ from app.models import (
     update_physical_reading_session,
     User,
 )
-from app.routes.common import to_entry_out, to_tile_out
+from app.routes.common import to_entry_out, to_tile_out, user_pace
 from app.sources.grimmory import api as grimmory_api, auth as grimmory_auth
 from app.sources.grimmory.client import GrimmoryError
 
@@ -75,6 +75,14 @@ def api_book_detail(
         [None, None, entry.audiobook_progress_percent if entry.has_paired_audiobook else None],
     )
     burndown = stat_tiles.burndown_points(sessions.all)
+    if entry.status == "reading":
+        pace = user_pace(db_connection, user, resolved_today)
+        finish = stat_tiles.estimated_finish_tile(
+            progress_percent, library_check.book_length(entry),
+            pace.pages_per_day if pace else None, pace.label if pace else "", resolved_today,
+        )
+        if finish:
+            tiles.append(finish)
 
     return schemas.BookDetailOut(
         entry=to_entry_out(entry),

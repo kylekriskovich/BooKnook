@@ -240,30 +240,6 @@ def test_burndown_still_empty_for_audiobook_sessions():
     assert stat_tiles.burndown_points(sessions) == []
 
 
-def test_estimated_completion_falls_back_to_audiobook_progress_percent():
-    # Session-level progressDelta/endProgress are always null for audiobooks, so the pace/latest-
-    # progress used to have no way to compute Estimated Completion here at all even though the
-    # exact number it needs (tbr_entries.audiobook_progress_percent) already exists on the entry.
-    entry = _entry(status="reading", format="AUDIOBOOK", audiobook_progress_percent=20.0)
-    sessions = [
-        _audiobook_session("2026-01-01"),
-        _audiobook_session("2026-01-02"),
-    ]
-    tiles = stat_tiles.build_book_tiles(entry, sessions, today=dt.date(2026, 1, 2))
-    by_label = {t["label"]: t["value"] for t in tiles}
-    # pace = 20% / 2 listening days = 10%/day, remaining = 80% -> 8 days from today (Jan 2) -> Jan 10.
-    assert by_label["Estimated Completion"] == "Jan 10, 2026"
-
-
-def test_estimated_completion_omitted_without_audiobook_progress_percent():
-    # No fallback value stored yet (not synced, or a non-audiobook with no session deltas either)
-    # - must not fabricate a pace out of nothing.
-    entry = _entry(status="reading", format="AUDIOBOOK", audiobook_progress_percent=None)
-    sessions = [_audiobook_session("2026-01-01"), _audiobook_session("2026-01-02")]
-    tiles = stat_tiles.build_book_tiles(entry, sessions, today=dt.date(2026, 1, 2))
-    assert not any(t["label"] == "Estimated Completion" for t in tiles)
-
-
 def test_pages_per_session_and_best_session_use_page_count():
     entry = _entry(status="reading", page_count=300)
     sessions = [
@@ -296,49 +272,6 @@ def test_pages_per_session_uses_physical_edition_own_page_count_not_ebook_page_c
     # 140 raw pages (physical), not 35% of 300 = 105 (what the old ebook-page_count math gave).
     assert by_label["Pages per session"]["value"] == "140"
     assert by_label["Best Session"]["value"] == "140 pages"
-
-
-def test_estimated_completion_requires_two_reading_days():
-    entry = _entry(status="reading")
-    tiles = stat_tiles.build_book_tiles(entry, [_session("2026-01-01", 0, 10)])
-    assert not any(t["label"] == "Estimated Completion" for t in tiles)
-
-
-def test_estimated_completion_present_with_pace_and_remaining_progress():
-    entry = _entry(status="reading")
-    sessions = [
-        _session("2026-01-01", 0, 10),
-        _session("2026-01-02", 10, 20),
-    ]
-    tiles = stat_tiles.build_book_tiles(entry, sessions)
-    assert any(t["label"] == "Estimated Completion" for t in tiles)
-
-
-def test_estimated_completion_uses_client_supplied_today_not_server_default(monkeypatch):
-    # Regression test: the server's default "today" can lag a viewer's actual local day by up to
-    # many hours (see app/routes/common.py:resolve_client_today) - the estimate must be computed from the
-    # caller's own `today`, not whatever today_local() says.
-    monkeypatch.setattr(stat_tiles, "today_local", lambda zone=None: dt.date(2020, 1, 1))
-    entry = _entry(status="reading")
-    sessions = [
-        _session("2026-01-01", 0, 10),
-        _session("2026-01-02", 10, 20),
-    ]
-    tiles = stat_tiles.build_book_tiles(entry, sessions, today=dt.date(2026, 1, 3))
-    by_label = {t["label"]: t["value"] for t in tiles}
-    # pace = 10%/day, remaining = 80% -> 8 days from the client's today (Jan 3), not from
-    # today_local()'s mocked 2020 date.
-    assert by_label["Estimated Completion"] == "Jan 11, 2026"
-
-
-def test_estimated_completion_omitted_when_finished_status():
-    entry = _entry(status="finished")
-    sessions = [
-        _session("2026-01-01", 0, 10),
-        _session("2026-01-02", 10, 100),
-    ]
-    tiles = stat_tiles.build_book_tiles(entry, sessions)
-    assert not any(t["label"] == "Estimated Completion" for t in tiles)
 
 
 def test_pages_per_day_fallback_uses_client_supplied_today_not_server_default(monkeypatch):
@@ -873,7 +806,7 @@ def test_group_stat_tiles_covers_every_label_every_builder_can_produce():
     assert reading_labels | listening_labels | physical_labels | collection_labels == grouped_labels
 
 
-# --- _average_pages_per_day / predicted_wanted_queue_months ---
+# --- predicted_wanted_queue_months ---
 
 
 def _wanted_entry(entry_id, sort_order, page_count=None):
@@ -881,42 +814,9 @@ def _wanted_entry(entry_id, sort_order, page_count=None):
     return TBREntryDetail(id=entry_id, status="wanted", added_at="2026-01-01", book=book, sort_order=sort_order)
 
 
-def test_average_pages_per_day_none_without_finished_books():
-    entries = [_wanted_entry(1, 0, page_count=200)]
-    assert stat_tiles._average_pages_per_day(entries, dt.date(2026, 3, 1)) is None
-
-
-def test_average_pages_per_day_excludes_audiobooks():
-    # Same page_count/duration as a real finished ebook below, but format=AUDIOBOOK - page_count
-    # isn't a meaningful reading-time measure for audiobooks, so it must not skew the pace.
-    audiobook = _finished_entry(1, "A", page_count=1000, started_at="2026-01-01", finished_at="2026-01-11T00:00:00Z")
-    audiobook.book.format = "AUDIOBOOK"
-    ebook = _finished_entry(2, "B", page_count=100, started_at="2026-02-01", finished_at="2026-02-11T00:00:00Z")
-    # 100 pages / 11 days (inclusive) - the audiobook entry contributes nothing.
-    pace = stat_tiles._average_pages_per_day([audiobook, ebook], dt.date(2026, 3, 1))
-    assert pace == 100 / 11
-
-
-def test_average_pages_per_day_skips_entries_missing_duration_or_page_count():
-    no_dates = _finished_entry(1, "A", page_count=100)
-    no_pages = _finished_entry(2, "B", started_at="2026-01-01", finished_at="2026-01-05T00:00:00Z")
-    valid = _finished_entry(3, "C", page_count=200, started_at="2026-01-01", finished_at="2026-01-05T00:00:00Z")
-    pace = stat_tiles._average_pages_per_day([no_dates, no_pages, valid], dt.date(2026, 1, 10))
-    assert pace == 200 / 5
-
-
-def test_average_pages_per_day_excludes_books_finished_more_than_3_months_ago():
-    # Same shape/pace as the "recent" entry, but finished well outside the 90-day window - must
-    # not dilute (or entirely replace) the recent-only estimate.
-    old = _finished_entry(1, "Old", page_count=1000, started_at="2025-01-01", finished_at="2025-01-11T00:00:00Z")
-    recent = _finished_entry(2, "Recent", page_count=100, started_at="2026-03-01", finished_at="2026-03-11T00:00:00Z")
-    pace = stat_tiles._average_pages_per_day([old, recent], dt.date(2026, 3, 20))
-    assert pace == 100 / 11
-
-
 def test_predicted_wanted_queue_months_empty_without_pace_data():
     entries = [_wanted_entry(1, 0, page_count=200)]
-    assert stat_tiles.predicted_wanted_queue_months(entries, dt.date(2026, 1, 1)) == {}
+    assert stat_tiles.predicted_wanted_queue_months(entries, dt.date(2026, 1, 1), 0) == {}
 
 
 def test_predicted_wanted_queue_months_walks_sort_order_by_cumulative_pages():
@@ -924,7 +824,7 @@ def test_predicted_wanted_queue_months_walks_sort_order_by_cumulative_pages():
     finished = _finished_entry(9, "Pace setter", page_count=100, started_at="2026-01-01", finished_at="2026-01-01T18:00:00Z")
     first = _wanted_entry(1, sort_order=1, page_count=200)
     second = _wanted_entry(2, sort_order=0, page_count=100)
-    months = stat_tiles.predicted_wanted_queue_months([finished, first, second], dt.date(2026, 1, 1))
+    months = stat_tiles.predicted_wanted_queue_months([finished, first, second], dt.date(2026, 1, 1), 100.0)
     # second (sort_order 0): 100/100 = 1 day out -> Jan 2. first (sort_order 1): +200/100 = 2 more
     # days -> Jan 4. Both land in January.
     assert months == {2: "2026-01", 1: "2026-01"}
@@ -935,7 +835,7 @@ def test_predicted_wanted_queue_months_crosses_a_month_boundary():
     # Pace: 10 pages/day. A 300-page book takes 30 days from Jan 1 -> Jan 31 (still January); a
     # second identical book pushes another 30 days to Mar 2 (crossing into March).
     entries = [finished, _wanted_entry(1, 0, page_count=300), _wanted_entry(2, 1, page_count=300)]
-    months = stat_tiles.predicted_wanted_queue_months(entries, dt.date(2026, 1, 1))
+    months = stat_tiles.predicted_wanted_queue_months(entries, dt.date(2026, 1, 1), 10.0)
     assert months[1] == "2026-01"
     assert months[2] == "2026-03"
 
@@ -944,7 +844,7 @@ def test_predicted_wanted_queue_months_substitutes_average_for_missing_page_coun
     finished = _finished_entry(9, "Pace setter", page_count=100, started_at="2026-01-01", finished_at="2026-01-01T18:00:00Z")
     known = _wanted_entry(1, 0, page_count=200)
     unknown = _wanted_entry(2, 1, page_count=None)
-    months = stat_tiles.predicted_wanted_queue_months([finished, known, unknown], dt.date(2026, 1, 1))
+    months = stat_tiles.predicted_wanted_queue_months([finished, known, unknown], dt.date(2026, 1, 1), 100.0)
     # unknown falls back to the average of known queued page counts (200) - same 2-day jump as
     # `known` itself, landing on the same day pace-wise (still within January either way).
     assert set(months) == {1, 2}
@@ -961,7 +861,7 @@ def test_predicted_wanted_queue_months_reading_book_head_start_pushes_into_next_
     finished = _finished_entry(9, "Pace setter", page_count=10, started_at="2026-01-20", finished_at="2026-01-20T18:00:00Z")
     reading = _reading_entry(10, page_count=200, started_at="2026-01-15")
     queued = _wanted_entry(1, 0, page_count=10)
-    months = stat_tiles.predicted_wanted_queue_months([finished, reading, queued], dt.date(2026, 1, 20))
+    months = stat_tiles.predicted_wanted_queue_months([finished, reading, queued], dt.date(2026, 1, 20), 10.0)
     # Without the head start this would land Jan 21 ("2026-01") - the 15-day head start plus the
     # queued book's own 1 day pushes it to Feb 5 instead.
     assert months[1] == "2026-02"
@@ -986,7 +886,7 @@ def test_predicted_wanted_queue_months_uses_real_progress_percent_over_elapsed_g
     reading = _reading_entry(10, page_count=200, started_at="2026-01-15")
     queued = _wanted_entry(1, 0, page_count=10)
     months = stat_tiles.predicted_wanted_queue_months(
-        [finished, reading, queued], dt.date(2026, 1, 20), progress_by_entry_id={10: 90}
+        [finished, reading, queued], dt.date(2026, 1, 20), 10.0, progress_by_entry_id={10: 90}
     )
     # 2-day head start + the queued book's own 1 day = 3 days out from Jan 20 -> Jan 23, still
     # January (the elapsed-days guess pushes this into February - see the test above).
@@ -999,7 +899,7 @@ def test_predicted_wanted_queue_months_reading_book_fully_read_at_pace_has_no_he
     finished = _finished_entry(9, "Pace setter", page_count=10, started_at="2026-01-20", finished_at="2026-01-20T18:00:00Z")
     reading = _reading_entry(10, page_count=50, started_at="2025-01-01")
     queued = _wanted_entry(1, 0, page_count=10)
-    months = stat_tiles.predicted_wanted_queue_months([finished, reading, queued], dt.date(2026, 1, 20))
+    months = stat_tiles.predicted_wanted_queue_months([finished, reading, queued], dt.date(2026, 1, 20), 10.0)
     assert months[1] == "2026-01"
 
 
@@ -1007,7 +907,7 @@ def test_predicted_wanted_queue_months_reading_book_missing_started_at_contribut
     finished = _finished_entry(9, "Pace setter", page_count=10, started_at="2026-01-20", finished_at="2026-01-20T18:00:00Z")
     reading = _reading_entry(10, page_count=500)  # no started_at - can't estimate progress
     queued = _wanted_entry(1, 0, page_count=10)
-    months = stat_tiles.predicted_wanted_queue_months([finished, reading, queued], dt.date(2026, 1, 20))
+    months = stat_tiles.predicted_wanted_queue_months([finished, reading, queued], dt.date(2026, 1, 20), 10.0)
     assert months[1] == "2026-01"
 
 
@@ -1015,5 +915,19 @@ def test_predicted_wanted_queue_months_ignores_audiobook_currently_reading():
     finished = _finished_entry(9, "Pace setter", page_count=10, started_at="2026-01-20", finished_at="2026-01-20T18:00:00Z")
     reading = _reading_entry(10, page_count=200, started_at="2026-01-15", format="AUDIOBOOK")
     queued = _wanted_entry(1, 0, page_count=10)
-    months = stat_tiles.predicted_wanted_queue_months([finished, reading, queued], dt.date(2026, 1, 20))
+    months = stat_tiles.predicted_wanted_queue_months([finished, reading, queued], dt.date(2026, 1, 20), 10.0)
     assert months[1] == "2026-01"
+
+
+def test_estimated_finish_is_remaining_pages_at_the_readers_pace():
+    tile = stat_tiles.estimated_finish_tile(40.0, 300, 20.0, "last 90 days", dt.date(2026, 1, 1))
+    # 60% of 300 = 180 pages left at 20/day = 9 days.
+    assert (tile["value"], tile["sub"]) == ("Jan 10, 2026", "20 pages/day, last 90 days")
+
+
+def test_estimated_finish_needs_progress_length_and_pace():
+    today = dt.date(2026, 1, 1)
+    assert stat_tiles.estimated_finish_tile(None, 300, 20.0, "", today) is None
+    assert stat_tiles.estimated_finish_tile(40.0, None, 20.0, "", today) is None
+    assert stat_tiles.estimated_finish_tile(40.0, 300, None, "", today) is None
+    assert stat_tiles.estimated_finish_tile(100.0, 300, 20.0, "", today) is None

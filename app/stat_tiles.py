@@ -220,29 +220,6 @@ def build_book_tiles(
                         }
                     )
 
-        if entry.status == "reading" and len(reading_dates) >= 2:
-            span_days = (reading_dates[-1] - reading_dates[0]).days + 1
-            if deltas:
-                pace_per_day = sum(deltas) / span_days
-                end_progresses = [
-                    s.get("endProgress") for s in sessions if s.get("endProgress") is not None
-                ]
-                latest_progress = max(end_progresses) if end_progresses else 0.0
-            elif is_audiobook and entry.audiobook_progress_percent is not None:
-                # No session-level pace for audiobooks - fall back to the overall percentage,
-                # averaged over listening days observed so far.
-                pace_per_day = entry.audiobook_progress_percent / span_days
-                latest_progress = entry.audiobook_progress_percent
-            else:
-                pace_per_day = 0.0
-                latest_progress = 0.0
-            remaining = max(0.0, 100.0 - latest_progress)
-            if pace_per_day > 0 and remaining > 0:
-                days_remaining = remaining / pace_per_day
-                estimated = today + timedelta(days=round(days_remaining))
-                tiles.append(
-                    {"label": "Estimated Completion", "value": estimated.strftime("%b %-d, %Y")}
-                )
     elif not is_audiobook:
         # "Pages per day" doesn't fit as a no-listening-data-yet stand-in on a Listening tab.
         fallback = _pages_per_day_fallback_tile(entry, today, zone)
@@ -257,35 +234,6 @@ def build_book_tiles(
             tiles.append(days_to_complete)
 
     return tiles
-
-
-# Recency window for _average_pages_per_day - long enough to smooth over a slow week, short
-# enough that a pace change (new job, holiday binge-reading) shows up within a season rather than
-# being diluted by a whole reading history.
-RECENT_PACE_WINDOW_DAYS = 90
-
-
-def _average_pages_per_day(entries: list, today: date, zone: Optional[ZoneInfo] = None) -> Optional[float]:
-    """User's own recent reading pace: total pages / total days across finished books that were
-    themselves finished within the last RECENT_PACE_WINDOW_DAYS (see _entry_duration_days for the
-    per-book day count) - keeps the estimate responsive to a changed habit instead of diluted by,
-    e.g., a fast read from a year ago. Audiobooks are excluded, since page_count isn't a
-    meaningful measure of their reading time. None if there's nothing recent to average."""
-    cutoff = today - timedelta(days=RECENT_PACE_WINDOW_DAYS)
-    total_pages = 0
-    total_days = 0
-    for entry in entries:
-        if entry.book.format == "AUDIOBOOK" or not entry.book.page_count:
-            continue
-        finished_date = instant_to_local_date(entry.finished_at, zone)
-        if finished_date is None or finished_date < cutoff:
-            continue
-        days = _entry_duration_days(entry, zone)
-        if days is None:
-            continue
-        total_pages += entry.book.page_count
-        total_days += days
-    return total_pages / total_days if total_days > 0 else None
 
 
 def _reading_head_start_days(
@@ -325,15 +273,13 @@ def _reading_head_start_days(
 def predicted_wanted_queue_months(
     entries: list,
     today: date,
+    pace: float,
     progress_by_entry_id: Optional[dict[int, float]] = None,
     zone: Optional[ZoneInfo] = None,
 ) -> dict[int, str]:
-    """Predicted "YYYY-MM" each "wanted"-status entry will be reached, walked in the user's manual
-    queue order (sort_order) and projected via cumulative page_count / _average_pages_per_day,
-    starting after a head start for whatever's already `reading` (_reading_head_start_days).
-    Entries missing a page_count fall back to the average of the other queued books' known counts.
-    Empty dict (no predictions) if there's no recent pace data yet to project from."""
-    pace = _average_pages_per_day(entries, today, zone)
+    """Predicted "YYYY-MM" each "wanted" entry will be started, walked in queue order at `pace`
+    pages per day (app/domain/pace.py) after the books already being read. A book missing
+    page_count counts as the average of the other queued books."""
     if not pace:
         return {}
     wanted = sorted((e for e in entries if e.status == "wanted"), key=lambda e: e.sort_order)
@@ -666,3 +612,21 @@ def progress_and_estimated_page(
         else None
     )
     return progress_percent, estimated_page
+
+
+def estimated_finish_tile(
+    progress_percent: Optional[float], length: Optional[int], pace: Optional[float], pace_label: str, today: date
+) -> Optional[dict]:
+    """When a book being read should be finished: its remaining pages at the reader's pace
+    (app/domain/pace.py), the same pace the TBR queue uses."""
+    if progress_percent is None or not length or not pace:
+        return None
+    remaining = max(0.0, 100.0 - progress_percent) / 100 * length
+    if remaining <= 0:
+        return None
+    estimated = today + timedelta(days=round(remaining / pace))
+    return {
+        "label": "Estimated Completion",
+        "value": estimated.strftime("%b %-d, %Y"),
+        "sub": f"{round(pace)} pages/day, {pace_label}",
+    }

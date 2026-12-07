@@ -7,7 +7,8 @@ from typing import Optional
 from fastapi import HTTPException
 
 from app import schemas
-from app.models import get_audiobook_pairings, search_library_catalog
+from app.domain import pace as pace_domain
+from app.models import get_audiobook_pairings, list_daily_reading, search_library_catalog
 
 def _catalog_matches_to_search_results(catalog_matches) -> list[schemas.SearchResultOut]:
     return [
@@ -34,6 +35,18 @@ def _to_book_out(book) -> schemas.BookOut:
         page_count=book.page_count,
         cover_color=book.cover_color,
     )
+
+
+def user_pace(db_connection, user, today: date) -> Optional[pace_domain.Pace]:
+    """The reader's pace over their chosen window (Settings), from the stored ledger."""
+    days = [(date.fromisoformat(r["day"]), r["pages"]) for r in list_daily_reading(db_connection, user.id)]
+    return pace_domain.pace(days, user.pace_window, today)
+
+
+def to_pace_out(result: Optional[pace_domain.Pace]) -> Optional[schemas.PaceOut]:
+    if result is None:
+        return None
+    return schemas.PaceOut(pages_per_day=round(result.pages_per_day, 1), window=result.window, label=result.label)
 
 
 def to_entry_out(entry, predicted_month: Optional[str] = None) -> schemas.TBREntryOut:

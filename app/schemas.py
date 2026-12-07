@@ -199,6 +199,16 @@ class SearchOut(BaseModel):
     show_more: bool = False
 
 
+class PaceOut(BaseModel):
+    pages_per_day: float
+    window: str  # the window used; differs from pace_window after a fallback
+    label: str
+
+
+class PaceWindowIn(BaseModel):
+    window: Literal["last_30", "last_90", "year_average", "last_year"]
+
+
 class SettingsOut(BaseModel):
     goal: Optional[GoalOut] = None
     goal_year: int
@@ -211,6 +221,8 @@ class SettingsOut(BaseModel):
     want_to_read_shelf_id: Optional[int] = None
     sync_to_device_enabled: bool = False
     sync_to_device_shelf_id: Optional[int] = None
+    pace_window: str
+    pace: Optional[PaceOut] = None
 
 
 class SyncResultOut(BaseModel):

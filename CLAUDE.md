@@ -108,6 +108,9 @@ once at import in `app/dates.py` — restart after changing), `TBR_LOG_LEVEL`, `
 - **`domain/ledger.py`** — the reading ledger: page-equivalents and time per entry per day, on one
   high-water progress line across editions (audiobook positions come from
   `audiobook_progress_snapshots`). Pure; stored in `daily_reading` by `library_check.recompute_entry`.
+- **`domain/pace.py`** — pages per day over the reader's chosen window (`users.pace_window`, set in
+  Settings), from the ledger. The one pace behind estimated finish and TBR month markers
+  (`routes/common.py:user_pace`).
 - **`stat_tiles.py` / `reading_calendar.py`** — pure functions over `TBREntryDetail` + raw Grimmory
   session dicts that build the stats/calendar pages' tiles/heatmap/burndown-chart data (the actual
   SVG/chart rendering is client-side now — see `frontend/src/lib/utils/burndown.ts`). No I/O.

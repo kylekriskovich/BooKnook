@@ -14,7 +14,7 @@ from app.models import (
     set_wanted_order,
     User,
 )
-from app.routes.common import to_entry_out
+from app.routes.common import to_entry_out, user_pace
 
 router = APIRouter()
 
@@ -107,20 +107,20 @@ def api_home(
     )
 
 
-def _shelf_out(db_connection, user_id: int, status: str, today: date) -> schemas.ShelfOut:
-    all_entries = _tbr_entries_for_user(db_connection, user_id)
+def _shelf_out(db_connection, user: User, status: str, today: date) -> schemas.ShelfOut:
+    all_entries = _tbr_entries_for_user(db_connection, user.id)
     entries = _entries_for_shelf(all_entries, status, today.year)
-    # Projected from the full entry list (pace comes from finished books) - only meaningful for
-    # the wanted queue itself, so every other shelf/Home's own shelf previews stay marker-free.
+    # Only the wanted queue gets month markers.
     predicted_months = {}
-    if status == "wanted":
+    pace = user_pace(db_connection, user, today) if status == "wanted" else None
+    if pace is not None:
         progress_by_entry_id = {
             e.id: e.reading_progress_percent
             for e in all_entries
             if e.status == "reading" and e.reading_progress_percent is not None
         }
         predicted_months = stat_tiles.predicted_wanted_queue_months(
-            all_entries, today, progress_by_entry_id
+            all_entries, today, pace.pages_per_day, progress_by_entry_id
         )
     return schemas.ShelfOut(
         status=status,
@@ -138,7 +138,7 @@ def api_shelf(
 ):
     if status not in SHELF_STATUSES:
         raise HTTPException(status_code=404, detail="Unknown shelf")
-    return _shelf_out(db_connection, user.id, status, today)
+    return _shelf_out(db_connection, user, status, today)
 
 
 @router.post("/api/shelf/wanted/reorder", response_model=schemas.ShelfOut)
@@ -149,4 +149,4 @@ def api_reorder_wanted_shelf(
     db_connection: sqlite3.Connection = Depends(get_db),
 ):
     set_wanted_order(db_connection, user.id, payload.entry_ids)
-    return _shelf_out(db_connection, user.id, "wanted", today)
+    return _shelf_out(db_connection, user, "wanted", today)

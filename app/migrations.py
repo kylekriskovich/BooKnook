@@ -542,6 +542,10 @@ def _m006_reading_ledger(db_connection: sqlite3.Connection) -> None:
         """
     )
 
+def _m007_pace_window(db_connection: sqlite3.Connection) -> None:
+    # app/domain/pace.py WINDOWS: last_30 | last_90 | year_average | last_year
+    db_connection.execute("ALTER TABLE users ADD COLUMN pace_window TEXT NOT NULL DEFAULT 'last_90'")
+
 # Append-only: MIGRATIONS[n - 1] upgrades a database from version n - 1 to n.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_baseline,
@@ -550,6 +554,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m004_one_reading_sessions_table,
     _m005_editions,
     _m006_reading_ledger,
+    _m007_pace_window,
 ]
 LATEST_VERSION = len(MIGRATIONS)
 

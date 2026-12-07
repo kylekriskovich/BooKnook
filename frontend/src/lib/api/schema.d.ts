@@ -482,6 +482,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/pace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Settings Pace */
+        post: operations["api_settings_pace_api_settings_pace_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/goal": {
         parameters: {
             query?: never;
@@ -921,6 +938,23 @@ export interface components {
             /** Year */
             year?: number | null;
         };
+        /** PaceOut */
+        PaceOut: {
+            /** Pages Per Day */
+            pages_per_day: number;
+            /** Window */
+            window: string;
+            /** Label */
+            label: string;
+        };
+        /** PaceWindowIn */
+        PaceWindowIn: {
+            /**
+             * Window
+             * @enum {string}
+             */
+            window: "last_30" | "last_90" | "year_average" | "last_year";
+        };
         /** PhysicalReadingSessionIn */
         PhysicalReadingSessionIn: {
             /** Start Time */
@@ -1070,6 +1104,9 @@ export interface components {
             sync_to_device_enabled: boolean;
             /** Sync To Device Shelf Id */
             sync_to_device_shelf_id?: number | null;
+            /** Pace Window */
+            pace_window: string;
+            pace?: components["schemas"]["PaceOut"] | null;
         };
         /** ShelfOptionOut */
         ShelfOptionOut: {
@@ -2184,6 +2221,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_settings_pace_api_settings_pace_post: {
+        parameters: {
+            query?: {
+                today?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PaceWindowIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaceOut"] | null;
                 };
             };
             /** @description Validation Error */

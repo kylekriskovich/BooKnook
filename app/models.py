@@ -37,6 +37,7 @@ class User:
     want_to_read_shelf_id: Optional[int] = None
     sync_to_device_enabled: bool = False
     sync_to_device_shelf_id: Optional[int] = None
+    pace_window: str = "last_90"
 
 
 @dataclass
@@ -167,6 +168,7 @@ def _row_to_user(row: sqlite3.Row) -> User:
         want_to_read_shelf_id=row["want_to_read_shelf_id"],
         sync_to_device_enabled=bool(row["sync_to_device_enabled"]),
         sync_to_device_shelf_id=row["sync_to_device_shelf_id"],
+        pace_window=row["pace_window"],
     )
 
 
@@ -246,6 +248,11 @@ def set_calendar_view_preference(db_connection: sqlite3.Connection, user_id: int
     db_connection.execute(
         "UPDATE users SET calendar_view_preference = ? WHERE id = ?", (view, user_id)
     )
+    db_connection.commit()
+
+
+def set_pace_window(db_connection: sqlite3.Connection, user_id: int, window: str) -> None:
+    db_connection.execute("UPDATE users SET pace_window = ? WHERE id = ?", (window, user_id))
     db_connection.commit()
 
 

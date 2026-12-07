@@ -23,12 +23,13 @@ def test_unversioned_database_is_backed_up_then_upgraded(tmp_path):
     conn = models.get_connection(str(tmp_path / "tbr.db"))
     migrations._m001_baseline(conn)  # a pre-versioning database: tables present, user_version 0
     conn.commit()
-    user = models.create_user(conn, "Alice")
+    user_id = conn.execute("INSERT INTO users (name) VALUES ('Alice')").lastrowid
+    conn.commit()
 
     migrations.migrate(conn)
 
     assert migrations.schema_version(conn) == migrations.LATEST_VERSION
-    assert models.get_user(conn, user.id).name == "Alice"
+    assert models.get_user(conn, user_id).name == "Alice"
     [backup] = _backups(tmp_path)
     assert backup.endswith("-v0-auto.db")
     conn.close()
@@ -79,21 +80,22 @@ def test_goals_migration_keys_existing_goals_by_the_year_they_were_set(tmp_path)
     conn = models.get_connection(str(tmp_path / "tbr.db"))
     migrations._m001_baseline(conn)
     conn.execute("PRAGMA user_version = 1")
-    alice = models.create_user(conn, "Alice")
-    bob = models.create_user(conn, "Bob")
+    alice = conn.execute("INSERT INTO users (name) VALUES ('Alice')").lastrowid
+    bob = conn.execute("INSERT INTO users (name) VALUES ('Bob')").lastrowid
+    conn.commit()
     conn.execute(
         "INSERT INTO goals (user_id, timeframe, target_count, created_at) VALUES "
         "(?, 'year', 50, '2026-08-10 04:47:48'), (?, 'year', 20, '2025-12-30 10:00:00')",
-        (alice.id, bob.id),
+        (alice, bob),
     )
     conn.commit()
 
     migrations.migrate(conn)
 
-    assert models.get_goal(conn, alice.id, 2026).target_count == 50
-    assert models.get_goal(conn, bob.id, 2025).target_count == 20
-    models.upsert_goal(conn, alice.id, 2027, 60)
-    assert models.get_goal(conn, alice.id, 2026).target_count == 50  # 2026 kept
+    assert models.get_goal(conn, alice, 2026).target_count == 50
+    assert models.get_goal(conn, bob, 2025).target_count == 20
+    models.upsert_goal(conn, alice, 2027, 60)
+    assert models.get_goal(conn, alice, 2026).target_count == 50  # 2026 kept
     conn.close()
 
 

@@ -34,6 +34,28 @@
 	// svelte-ignore state_referenced_locally
 	let goal = $state(data.settings.goal);
 
+	const paceWindows = [
+		{ value: 'last_30', label: 'Last 30 days' },
+		{ value: 'last_90', label: 'Last 90 days' },
+		{ value: 'year_average', label: 'Yearly average' },
+		{ value: 'last_year', label: 'This time last year' }
+	] as const;
+	type PaceWindow = (typeof paceWindows)[number]['value'];
+	// svelte-ignore state_referenced_locally
+	let paceWindow = $state(data.settings.pace_window as PaceWindow);
+	// svelte-ignore state_referenced_locally
+	let pace = $state(data.settings.pace ?? null);
+
+	async function savePace() {
+		pace =
+			unwrap(
+				await api.POST('/api/settings/pace', {
+					params: { query: { today: localDateString(new Date()) } },
+					body: { window: paceWindow }
+				})
+			) ?? null;
+	}
+
 	async function saveGoal(event: SubmitEvent) {
 		event.preventDefault();
 		const target = Number(goalTarget);
@@ -120,6 +142,30 @@
 			<input type="number" min="1" placeholder="e.g. 20" bind:value={goalTarget} />
 		</label>
 		<button type="submit" class="btn btn-accent" disabled={savingGoal}>{goal ? 'Update goal' : 'Set goal'}</button>
+	</form>
+</div>
+
+<div class="settings-section">
+	<div class="settings-section-title">Reading pace</div>
+	<div class="settings-list">
+		<div class="settings-row">
+			<span class="settings-row-label">Your pace</span>
+			<span class="settings-row-value">{pace ? `${pace.pages_per_day} pages/day` : 'Not enough reading yet'}</span>
+		</div>
+	</div>
+	<form class="settings-form" onsubmit={(event) => event.preventDefault()}>
+		<label>
+			Measured over
+			<select bind:value={paceWindow} onchange={savePace}>
+				{#each paceWindows as option (option.value)}
+					<option value={option.value}>{option.label}</option>
+				{/each}
+			</select>
+		</label>
+		{#if pace && pace.window !== paceWindow}
+			<p class="empty-state">No reading in that window yet, so this uses the {pace.label}.</p>
+		{/if}
+		<p class="empty-state">Used for estimated finish dates and the To Be Read month markers.</p>
 	</form>
 </div>
 

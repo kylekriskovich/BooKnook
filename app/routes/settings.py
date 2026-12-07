@@ -1,6 +1,7 @@
 """Per-user settings: goal, Grimmory sync, shelf mirroring, spice level."""
 
 from datetime import date
+from typing import Optional
 import os
 import sqlite3
 
@@ -12,6 +13,7 @@ from app.models import (
     get_goal,
     get_user,
     set_grimmory_refresh_token,
+    set_pace_window,
     set_spice_level,
     set_sync_to_device_enabled,
     set_sync_to_device_shelf_id,
@@ -19,7 +21,7 @@ from app.models import (
     upsert_goal,
     User,
 )
-from app.routes.common import editable_goal_year, to_goal_out
+from app.routes.common import editable_goal_year, to_goal_out, to_pace_out, user_pace
 from app.sources.grimmory import api as grimmory_api, auth as grimmory_auth
 from app.sources.grimmory.auth import GrimmoryLoginError
 from app.sources.grimmory.client import GrimmoryError
@@ -56,7 +58,21 @@ def api_settings(
         want_to_read_shelf_id=user.want_to_read_shelf_id,
         sync_to_device_enabled=user.sync_to_device_enabled,
         sync_to_device_shelf_id=user.sync_to_device_shelf_id,
+        pace_window=user.pace_window,
+        pace=to_pace_out(user_pace(db_connection, user, today)),
     )
+
+
+@router.post("/api/settings/pace", response_model=Optional[schemas.PaceOut])
+def api_settings_pace(
+    payload: schemas.PaceWindowIn,
+    today: date = Depends(client_today),
+    user: User = Depends(require_user),
+    db_connection: sqlite3.Connection = Depends(get_db),
+):
+    set_pace_window(db_connection, user.id, payload.window)
+    user.pace_window = payload.window
+    return to_pace_out(user_pace(db_connection, user, today))
 
 
 @router.post("/api/settings/goal", response_model=schemas.GoalOut)
