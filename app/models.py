@@ -598,7 +598,9 @@ def set_tbr_entry_physical_page_count(
     db_connection.commit()
 
 
-# --- physical_reading_sessions ---
+# --- reading_sessions ---
+# One table for ebook, audiobook and physical sessions (`source`). Callers still use book_type
+# "EBOOK"/"AUDIOBOOK" for Grimmory rows; it maps to source "ebook"/"audiobook".
 
 
 def _row_to_physical_reading_session(row: sqlite3.Row) -> PhysicalReadingSession:
@@ -622,8 +624,8 @@ def add_physical_reading_session(
 ) -> PhysicalReadingSession:
     cur = db_connection.execute(
         """
-        INSERT INTO physical_reading_sessions (entry_id, start_time, end_time, start_page, end_page)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO reading_sessions (entry_id, source, start_time, end_time, start_page, end_page)
+        VALUES (?, 'physical', ?, ?, ?, ?)
         """,
         (entry_id, start_time, end_time, start_page, end_page),
     )
@@ -635,7 +637,7 @@ def get_physical_reading_session(
     db_connection: sqlite3.Connection, session_id: int
 ) -> Optional[PhysicalReadingSession]:
     row = db_connection.execute(
-        "SELECT * FROM physical_reading_sessions WHERE id = ?", (session_id,)
+        "SELECT * FROM reading_sessions WHERE id = ? AND source = 'physical'", (session_id,)
     ).fetchone()
     return _row_to_physical_reading_session(row) if row else None
 
@@ -644,7 +646,7 @@ def list_physical_reading_sessions(
     db_connection: sqlite3.Connection, entry_id: int
 ) -> list[PhysicalReadingSession]:
     rows = db_connection.execute(
-        "SELECT * FROM physical_reading_sessions WHERE entry_id = ? ORDER BY start_time",
+        "SELECT * FROM reading_sessions WHERE entry_id = ? AND source = 'physical' ORDER BY start_time, id",
         (entry_id,),
     ).fetchall()
     return [_row_to_physical_reading_session(r) for r in rows]
@@ -660,9 +662,9 @@ def update_physical_reading_session(
 ) -> None:
     db_connection.execute(
         """
-        UPDATE physical_reading_sessions
+        UPDATE reading_sessions
         SET start_time = ?, end_time = ?, start_page = ?, end_page = ?
-        WHERE id = ?
+        WHERE id = ? AND source = 'physical'
         """,
         (start_time, end_time, start_page, end_page, session_id),
     )
@@ -670,19 +672,16 @@ def update_physical_reading_session(
 
 
 def delete_physical_reading_session(db_connection: sqlite3.Connection, session_id: int) -> None:
-    db_connection.execute("DELETE FROM physical_reading_sessions WHERE id = ?", (session_id,))
+    db_connection.execute("DELETE FROM reading_sessions WHERE id = ? AND source = 'physical'", (session_id,))
     db_connection.commit()
 
 
-# --- cached_reading_sessions ---
-
-
 def _row_to_cached_session_dict(row: sqlite3.Row) -> dict:
-    # Grimmory-shaped, matching library_check.fetch_reading_sessions_for_book's raw dicts, so
-    # stat_tiles.py's session functions need no changes to consume either source.
+    # Grimmory-shaped, matching api.fetch_reading_sessions_for_book's raw dicts, so stat_tiles.py
+    # consumes cached and freshly fetched sessions alike.
     return {
         "id": row["grimmory_session_id"],
-        "bookType": row["book_type"],
+        "bookType": row["source"].upper(),
         "startTime": row["start_time"],
         "endTime": row["end_time"],
         "durationSeconds": row["duration_seconds"],
@@ -692,13 +691,12 @@ def _row_to_cached_session_dict(row: sqlite3.Row) -> dict:
 
 
 # Function Name: add_cached_reading_sessions
-# Description: Bulk-imports raw Grimmory session dicts, ignoring any already cached (by
-#   grimmory_session_id) so a tombstoned or already-seen row is never re-inserted.
+# Description: Imports raw Grimmory sessions, skipping any already stored (even hidden ones).
 # Parameters:
 # - db_connection: Database connection.
 # - entry_id (int): Local TBR entry these sessions belong to.
-# - book_type (str): "EBOOK" or "AUDIOBOOK" - which of the entry's editions these came from.
-# - sessions (list[dict]): Raw Grimmory session dicts (library_check.fetch_reading_sessions_for_book).
+# - book_type (str): "EBOOK" or "AUDIOBOOK".
+# - sessions (list[dict]): Raw Grimmory session dicts.
 # Returns: None
 def add_cached_reading_sessions(
     db_connection: sqlite3.Connection, entry_id: int, book_type: str, sessions: list[dict]
@@ -706,8 +704,8 @@ def add_cached_reading_sessions(
     rows = [
         (
             entry_id,
+            book_type.lower(),
             session["id"],
-            book_type,
             session.get("startTime"),
             session.get("endTime"),
             session.get("durationSeconds"),
@@ -721,8 +719,8 @@ def add_cached_reading_sessions(
         return
     db_connection.executemany(
         """
-        INSERT OR IGNORE INTO cached_reading_sessions
-            (entry_id, grimmory_session_id, book_type, start_time, end_time, duration_seconds,
+        INSERT OR IGNORE INTO reading_sessions
+            (entry_id, source, grimmory_session_id, start_time, end_time, duration_seconds,
              end_progress, progress_delta)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
@@ -732,7 +730,7 @@ def add_cached_reading_sessions(
 
 
 # Function Name: list_cached_reading_sessions
-# Description: Active (non-tombstoned) cached sessions for one entry/edition, Grimmory-shaped.
+# Description: Visible Grimmory sessions for one entry/edition, Grimmory-shaped.
 # Parameters:
 # - db_connection: Database connection.
 # - entry_id (int): Local TBR entry id.
@@ -743,18 +741,17 @@ def list_cached_reading_sessions(
 ) -> list[dict]:
     rows = db_connection.execute(
         """
-        SELECT * FROM cached_reading_sessions
-        WHERE entry_id = ? AND book_type = ? AND deleted_at IS NULL
-        ORDER BY start_time
+        SELECT * FROM reading_sessions
+        WHERE entry_id = ? AND source = ? AND deleted_at IS NULL
+        ORDER BY start_time, id
         """,
-        (entry_id, book_type),
+        (entry_id, book_type.lower()),
     ).fetchall()
     return [_row_to_cached_session_dict(row) for row in rows]
 
 
 # Function Name: soft_delete_cached_reading_session
-# Description: Tombstones one cached session so it's excluded from every read and never
-#   resurrected by a future import, without erasing the row (deleted_at timestamp for investigation).
+# Description: Hides one Grimmory session from every read; the row stays so a resync can't re-add it.
 # Parameters:
 # - db_connection: Database connection.
 # - entry_id (int): Local TBR entry id.
@@ -766,10 +763,10 @@ def soft_delete_cached_reading_session(
 ) -> None:
     db_connection.execute(
         """
-        UPDATE cached_reading_sessions SET deleted_at = datetime('now')
-        WHERE entry_id = ? AND grimmory_session_id = ? AND book_type = ?
+        UPDATE reading_sessions SET deleted_at = datetime('now')
+        WHERE entry_id = ? AND grimmory_session_id = ? AND source = ?
         """,
-        (entry_id, grimmory_session_id, book_type),
+        (entry_id, grimmory_session_id, book_type.lower()),
     )
     db_connection.commit()
 
@@ -826,16 +823,16 @@ def mark_session_cache_final(db_connection: sqlite3.Connection, entry_id: int, b
 def group_duplicate_reading_sessions(db_connection: sqlite3.Connection, entry_id: int) -> int:
     rows = db_connection.execute(
         """
-        SELECT id, book_type, start_time, end_time, duration_seconds, progress_delta
-        FROM cached_reading_sessions
-        WHERE entry_id = ? AND deleted_at IS NULL
+        SELECT id, source, start_time, end_time, duration_seconds, progress_delta
+        FROM reading_sessions
+        WHERE entry_id = ? AND source != 'physical' AND deleted_at IS NULL
         """,
         (entry_id,),
     ).fetchall()
 
     groups: dict[tuple[str, str], list[sqlite3.Row]] = {}
     for row in rows:
-        groups.setdefault((row["book_type"], row["start_time"]), []).append(row)
+        groups.setdefault((row["source"], row["start_time"]), []).append(row)
 
     removed_ids: list[int] = []
     for group in groups.values():
@@ -845,14 +842,14 @@ def group_duplicate_reading_sessions(db_connection: sqlite3.Connection, entry_id
         total_duration = sum(r["duration_seconds"] or 0 for r in group)
         total_delta = sum(r["progress_delta"] or 0 for r in group) or None
         db_connection.execute(
-            "UPDATE cached_reading_sessions SET duration_seconds = ?, progress_delta = ? WHERE id = ?",
+            "UPDATE reading_sessions SET duration_seconds = ?, progress_delta = ? WHERE id = ?",
             (total_duration, total_delta, survivor["id"]),
         )
         removed_ids += [r["id"] for r in group if r["id"] != survivor["id"]]
 
     if removed_ids:
         db_connection.executemany(
-            "DELETE FROM cached_reading_sessions WHERE id = ?", [(i,) for i in removed_ids]
+            "DELETE FROM reading_sessions WHERE id = ?", [(i,) for i in removed_ids]
         )
     db_connection.commit()
     return len(removed_ids)

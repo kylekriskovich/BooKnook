@@ -383,11 +383,57 @@ def _m003_settings_and_one_service_account(db_connection: sqlite3.Connection) ->
         db_connection.execute(f"DROP TABLE {table}")
 
 
+
+def _m004_one_reading_sessions_table(db_connection: sqlite3.Connection) -> None:
+    # Ebook, audiobook and physical sessions in one table, told apart by `source`. Grimmory rows
+    # keep grimmory_session_id; physical rows keep their own ids, which the session log exposes.
+    db_connection.execute(
+        """
+        CREATE TABLE reading_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entry_id INTEGER NOT NULL REFERENCES tbr_entries(id) ON DELETE CASCADE,
+            source TEXT NOT NULL CHECK (source IN ('ebook', 'audiobook', 'physical')),
+            grimmory_session_id INTEGER,  -- Grimmory's own id; NULL for physical
+            start_time TEXT NOT NULL,
+            end_time TEXT,
+            duration_seconds INTEGER,
+            end_progress REAL,            -- Grimmory only, 0-100
+            progress_delta REAL,          -- Grimmory only, percentage points
+            start_page INTEGER,           -- physical only
+            end_page INTEGER,             -- physical only
+            deleted_at TEXT,              -- hidden by the user; kept so a resync never re-adds it
+            UNIQUE (entry_id, source, grimmory_session_id)
+        )
+        """
+    )
+    db_connection.execute(
+        """
+        INSERT INTO reading_sessions (id, entry_id, source, start_time, end_time, start_page, end_page)
+        SELECT id, entry_id, 'physical', start_time, end_time, start_page, end_page
+        FROM physical_reading_sessions
+        """
+    )
+    db_connection.execute(
+        """
+        INSERT INTO reading_sessions
+            (entry_id, source, grimmory_session_id, start_time, end_time, duration_seconds,
+             end_progress, progress_delta, deleted_at)
+        SELECT entry_id, lower(book_type), grimmory_session_id, start_time, end_time,
+               duration_seconds, end_progress, progress_delta, deleted_at
+        FROM cached_reading_sessions
+        ORDER BY id
+        """
+    )
+    db_connection.execute("CREATE INDEX reading_sessions_by_entry ON reading_sessions (entry_id, source)")
+    db_connection.execute("DROP TABLE physical_reading_sessions")
+    db_connection.execute("DROP TABLE cached_reading_sessions")
+
 # Append-only: MIGRATIONS[n - 1] upgrades a database from version n - 1 to n.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_baseline,
     _m002_goals_per_year,
     _m003_settings_and_one_service_account,
+    _m004_one_reading_sessions_table,
 ]
 LATEST_VERSION = len(MIGRATIONS)
 

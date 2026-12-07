@@ -150,7 +150,7 @@ def test_remove_tbr_entry(conn):
 
 
 def test_remove_tbr_entry_with_logged_physical_session_does_not_violate_foreign_key(conn):
-    # physical_reading_sessions.entry_id must cascade - PRAGMA foreign_keys is on (get_connection)
+    # reading_sessions.entry_id must cascade - PRAGMA foreign_keys is on (get_connection)
     # and remove_tbr_entry does a bare DELETE, so a missing ON DELETE CASCADE raises IntegrityError.
     user = models.create_user(conn, "Alice")
     book = models.create_book(conn, "Dune", isbn="9780441172719")
@@ -556,5 +556,17 @@ def test_cached_reading_sessions_cascade_delete_with_entry(conn):
     conn.execute("DELETE FROM tbr_entries WHERE id = ?", (entry.id,))
     conn.commit()
 
-    rows = conn.execute("SELECT * FROM cached_reading_sessions WHERE entry_id = ?", (entry.id,)).fetchall()
+    rows = conn.execute("SELECT * FROM reading_sessions WHERE entry_id = ?", (entry.id,)).fetchall()
     assert rows == []
+
+
+def test_physical_session_functions_never_touch_grimmory_rows(conn):
+    user = models.get_or_create_user(conn, "Alice")
+    book = models.create_book(conn, title="Dune")
+    entry = models.add_tbr_entry(conn, user.id, book.id, status="reading")
+    models.add_cached_reading_sessions(conn, entry.id, "EBOOK", [{"id": 5, "startTime": "2026-01-01T10:00:00Z"}])
+    (row_id,) = conn.execute("SELECT id FROM reading_sessions").fetchone()
+
+    assert models.get_physical_reading_session(conn, row_id) is None
+    models.delete_physical_reading_session(conn, row_id)
+    assert len(models.list_cached_reading_sessions(conn, entry.id, "EBOOK")) == 1

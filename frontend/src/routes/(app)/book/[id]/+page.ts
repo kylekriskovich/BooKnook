@@ -10,7 +10,7 @@ export const load = async ({ params, fetch }) => {
 		// Fetched regardless of entry.owns_physical - cheap, and keeps this page's data-loading in
 		// one place rather than a client-side fetch inside the sessions component itself. None of
 		// the three calls depends on another's result, so they run concurrently - the session log
-		// reads whatever's already in cached_reading_sessions at request time, which can in theory
+		// reads whatever's already in reading_sessions at request time, which can in theory
 		// lag one page load behind /api/book/{entry_id}'s own upsert of fresh Grimmory sessions;
 		// an accepted staleness (settles on the next page view), not worth serializing every book
 		// page load's latency to close.

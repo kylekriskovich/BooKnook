@@ -146,3 +146,35 @@ def test_settings_migration_on_an_unconfigured_database_leaves_settings_empty(tm
 
     assert conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0
     conn.close()
+
+
+def test_sessions_migration_merges_both_tables_and_keeps_hidden_rows(tmp_path):
+    conn = _database_at_version_2(tmp_path)
+    migrations._m003_settings_and_one_service_account(conn)
+    conn.execute("INSERT INTO users (id, name) VALUES (1, 'Alice')")
+    conn.execute("INSERT INTO books (id, title) VALUES (1, 'Dune')")
+    conn.execute("INSERT INTO tbr_entries (id, user_id, book_id, status) VALUES (1, 1, 1, 'reading')")
+    conn.execute(
+        "INSERT INTO physical_reading_sessions (id, entry_id, start_time, end_time, start_page, end_page)"
+        " VALUES (7, 1, '2026-01-02T10:00:00Z', '2026-01-02T11:00:00Z', 10, 40)"
+    )
+    conn.executemany(
+        "INSERT INTO cached_reading_sessions (entry_id, grimmory_session_id, book_type, start_time,"
+        " duration_seconds, progress_delta, deleted_at) VALUES (1, ?, ?, ?, 600, 5.0, ?)",
+        [(100, "EBOOK", "2026-01-01T10:00:00Z", None), (100, "AUDIOBOOK", "2026-01-03T10:00:00Z", "2026-02-01")],
+    )
+
+    migrations._m004_one_reading_sessions_table(conn)
+
+    rows = conn.execute(
+        "SELECT id, source, grimmory_session_id, start_page, end_page, progress_delta, deleted_at"
+        " FROM reading_sessions ORDER BY start_time"
+    ).fetchall()
+    assert [tuple(r)[1:] for r in rows] == [
+        ("ebook", 100, None, None, 5.0, None),
+        ("physical", None, 10, 40, None, None),
+        ("audiobook", 100, None, None, 5.0, "2026-02-01"),
+    ]
+    assert rows[1][0] == 7  # physical ids survive; the session log exposes them
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert not tables & {"cached_reading_sessions", "physical_reading_sessions"}

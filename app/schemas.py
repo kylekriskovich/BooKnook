@@ -61,8 +61,8 @@ class PhysicalReadingSessionOut(BaseModel):
 
 class SessionLogEntryOut(BaseModel):
     """One row of the book detail page's merged, newest-first session log - ebook/audiobook rows
-    come from cached_reading_sessions (id is Grimmory's own session id), physical rows from
-    physical_reading_sessions (id is that table's own id). `source` disambiguates the id space for
+    come from reading_sessions with id = Grimmory's own session id, physical rows with id = the
+    row's own id. `source` disambiguates the id space for
     the delete action, since the two are otherwise unrelated integers. `pages` is exact for
     physical (end_page - start_page), an estimate from progress_delta * book.page_count for ebook
     (same method as stat_tiles.session_page_delta), and always None for audiobook - Grimmory

@@ -11,7 +11,7 @@
 
 	// Merged, newest-first (server-sorted) log across every source a book can have sessions from.
 	// Ebook/audiobook rows are delete-only (Grimmory has no session edit/delete API - see
-	// app/models.py:cached_reading_sessions); a physical row's edit reuses
+	// the reading_sessions table); a physical row's edit reuses
 	// PhysicalReadingSessionsSection's own form via onEditPhysical rather than duplicating one here.
 	let {
 		entry,

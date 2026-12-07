@@ -205,10 +205,10 @@ entries (id, user_id, book_id, status,          -- wanted|reading|finished|aband
          rating,
          owns_physical, physical_page_count, audiobook_progress_percent,
          progress_percent, predicted_month, estimated_finish,   -- derived, written by sync
-         sessions_final_for_finished_at,                        -- replaces final_session_caches
          UNIQUE (user_id, book_id))
 
--- NEW: replaces cached_reading_sessions + physical_reading_sessions
+-- NEW: replaces cached_reading_sessions + physical_reading_sessions (done: migration 4).
+-- final_session_caches stays as its own small table: "final" is tracked per source, not per entry.
 reading_sessions (id, entry_id → entries, source CHECK (source IN ('ebook','audiobook','physical')),
                   grimmory_session_id, start_time, end_time, duration_seconds,
                   start_progress, end_progress, progress_delta, start_page, end_page,

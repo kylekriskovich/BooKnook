@@ -380,7 +380,7 @@ def api_remove_physical_reading_session(
 
 
 # Function Name: _session_log_for_entry
-# Description: Merges ebook + audiobook (from cached_reading_sessions - already kept warm by
+# Description: Merges ebook + audiobook (from reading_sessions - already kept warm by
 #   library_check.get_or_fetch_reading_sessions on every book-detail/stats load, so this never
 #   calls Grimmory itself) and physical sessions into one newest-first log. `pages` uses the same
 #   estimation stat_tiles.build_collection_tiles's "Avg pages read" relies on
