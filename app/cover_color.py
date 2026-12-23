@@ -31,7 +31,7 @@ def extract_color(image_bytes: bytes) -> Optional[str]:
 def _fetch_cover_bytes(cover_url: str) -> Optional[bytes]:
     if cover_url.startswith("/covers/"):
         # Self-hosted Grimmory covers are read straight off disk; everything else goes over HTTP.
-        cover_path = os.path.join(covers_dir(), os.path.basename(cover_url))
+        cover_path = os.path.join(covers_dir(), os.path.basename(cover_url.split("?", 1)[0]))
         try:
             with open(cover_path, "rb") as f:
                 return f.read()

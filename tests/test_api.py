@@ -2066,6 +2066,46 @@ def test_api_admin_pair_audiobook_sets_paired_ebook_title(client, as_admin):
     assert body["audiobook_entries"][0]["paired_ebook_title"] == "Dune"
 
 
+def test_api_admin_unpair_book_audiobook_drops_pair_and_listening_sessions(client, as_admin):
+    user = _make_user("Bob")
+    conn = models.get_connection()
+    pair_audiobook(conn, 99, 1)
+    book_id = models.find_book_id_for_grimmory_id(conn, 1)
+    models.add_tbr_entry(conn, user.id, book_id)
+    entry_id = models.list_tbr_entries_with_books(conn, user.id)[0].id
+    models.add_cached_reading_sessions(
+        conn, entry_id, "AUDIOBOOK", [{"id": 5, "startTime": "2026-01-01T10:00:00Z", "durationSeconds": 600}]
+    )
+    conn.close()
+
+    response = client.post(f"/api/admin/books/{book_id}/unpair-audiobook")
+
+    assert response.status_code == 204
+    conn = models.get_connection()
+    assert models.get_audiobook_pairings(conn) == {}
+    assert models.find_book_id_for_grimmory_id(conn, 1) == book_id  # the ebook stays
+    assert models.list_cached_reading_sessions(conn, entry_id, "AUDIOBOOK") == []
+    conn.close()
+    assert client.post(f"/api/admin/books/{book_id}/unpair-audiobook").status_code == 404
+
+
+def test_api_admin_unpair_book_audiobook_keeps_audiobook_only_book(client, as_admin):
+    conn = models.get_connection()
+    book_id = models.create_book(conn, title="Dune").id
+    models.pair_audiobook(conn, 99, book_id)  # no ebook edition: the audiobook is the book itself
+    conn.close()
+
+    assert client.post(f"/api/admin/books/{book_id}/unpair-audiobook").status_code == 404
+    conn = models.get_connection()
+    assert models.find_book_id_for_grimmory_id(conn, 99) == book_id
+    conn.close()
+
+
+def test_api_unpair_book_audiobook_is_admin_only(client):
+    _logged_in_client(client)
+    assert client.post("/api/admin/books/1/unpair-audiobook").status_code == 403
+
+
 def test_api_admin_pair_audiobook_unpair_clears_it(client, as_admin):
     _configure_library_check()
     conn = models.get_connection()

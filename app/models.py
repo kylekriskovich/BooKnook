@@ -120,6 +120,7 @@ class LibraryCatalogEntry:
     published_date: Optional[str] = None
     grimmory_id: Optional[int] = None
     format: Optional[str] = None
+    cover_updated_on: Optional[str] = None
 
 
 @dataclass
@@ -525,9 +526,20 @@ def set_wanted_order(db_connection: sqlite3.Connection, user_id: int, entry_ids:
     db_connection.commit()
 
 
-def set_book_cover_url(db_connection: sqlite3.Connection, book_id: int, cover_url: str) -> None:
-    db_connection.execute("UPDATE books SET cover_url = ? WHERE id = ?", (cover_url, book_id))
+def set_book_cover_url(
+    db_connection: sqlite3.Connection, book_id: int, cover_url: str, cover_updated_on: Optional[str] = None
+) -> None:
+    # A new cover file needs its color sampled again.
+    db_connection.execute(
+        "UPDATE books SET cover_url = ?, cover_updated_on = ?, cover_color = NULL WHERE id = ?",
+        (cover_url, cover_updated_on, book_id),
+    )
     db_connection.commit()
+
+
+def cover_versions(db_connection: sqlite3.Connection) -> dict[int, Optional[str]]:
+    """Book id -> the Grimmory coverUpdatedOn its stored cover file came from."""
+    return {r[0]: r[1] for r in db_connection.execute("SELECT id, cover_updated_on FROM books")}
 
 
 def set_book_cover_color(db_connection: sqlite3.Connection, book_id: int, cover_color: str) -> None:
@@ -892,6 +904,7 @@ def _row_to_library_catalog_entry(row: sqlite3.Row) -> LibraryCatalogEntry:
         published_date=row["published_date"],
         grimmory_id=row["grimmory_id"],
         format=row["format"],
+        cover_updated_on=row["cover_updated_on"],
     )
 
 
@@ -899,11 +912,13 @@ def replace_library_catalog(db_connection: sqlite3.Connection, entries: list[Lib
     db_connection.execute("DELETE FROM library_catalog")
     db_connection.executemany(
         """
-        INSERT INTO library_catalog (title, isbn13, isbn10, authors, published_date, grimmory_id, format)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO library_catalog
+            (title, isbn13, isbn10, authors, published_date, grimmory_id, format, cover_updated_on)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
-            (e.title, e.isbn13, e.isbn10, json.dumps(e.authors), e.published_date, e.grimmory_id, e.format)
+            (e.title, e.isbn13, e.isbn10, json.dumps(e.authors), e.published_date, e.grimmory_id, e.format,
+             e.cover_updated_on)
             for e in entries
         ],
     )
@@ -968,6 +983,33 @@ def unpair_audiobook(db_connection: sqlite3.Connection, audiobook_grimmory_id: i
         (audiobook_grimmory_id,),
     )
     db_connection.commit()
+
+
+# Function Name: unpair_book_audiobook
+# Description: Removes a book's paired audiobook edition and its entries' stored listening sessions.
+# Parameters:
+# - db_connection: Database connection.
+# - book_id (int): Local book holding the ebook.
+# Returns: Ids of the book's TBR entries (list[int]), or None if it had no paired audiobook.
+def unpair_book_audiobook(db_connection: sqlite3.Connection, book_id: int) -> Optional[list[int]]:
+    # Only a pair: an audiobook-only book's audiobook edition is its main edition.
+    deleted = db_connection.execute(
+        """
+        DELETE FROM editions WHERE book_id = ? AND kind = 'audiobook'
+            AND EXISTS (SELECT 1 FROM editions WHERE book_id = ? AND kind = 'ebook')
+        """,
+        (book_id, book_id),
+    ).rowcount
+    if not deleted:
+        return None
+    entry_ids = [r[0] for r in db_connection.execute("SELECT id FROM tbr_entries WHERE book_id = ?", (book_id,))]
+    for entry_id in entry_ids:
+        db_connection.execute("DELETE FROM reading_sessions WHERE entry_id = ? AND source = 'audiobook'", (entry_id,))
+        db_connection.execute(
+            "DELETE FROM final_session_caches WHERE entry_id = ? AND book_type = 'AUDIOBOOK'", (entry_id,)
+        )
+    db_connection.commit()
+    return entry_ids
 
 
 _PAIRS_SQL = """

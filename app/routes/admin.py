@@ -16,6 +16,7 @@ from app.models import (
     pair_audiobook,
     set_book_grimmory_id,
     unpair_audiobook,
+    unpair_book_audiobook,
     get_book,
     get_hardcover_api_key,
     get_library_catalog,
@@ -214,6 +215,16 @@ def api_admin_match_book(
         raise HTTPException(status_code=409, detail=detail)
 
     set_book_grimmory_id(db_connection, book_id, payload.grimmory_id, manual=True)
+    return Response(status_code=204)
+
+
+@router.post("/api/admin/books/{book_id}/unpair-audiobook", status_code=204)
+def api_admin_unpair_book_audiobook(book_id: int, db_connection: sqlite3.Connection = Depends(get_db)):
+    entry_ids = unpair_book_audiobook(db_connection, book_id)
+    if entry_ids is None:
+        raise HTTPException(status_code=404, detail="This book has no paired audiobook")
+    for entry_id in entry_ids:
+        library_check.recompute_entry(db_connection, entry_id)
     return Response(status_code=204)
 
 
