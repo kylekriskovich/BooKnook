@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { api, unwrap } from '$lib/api/client';
+	import AudiobookPairingSection from '$lib/components/AudiobookPairingSection.svelte';
 	import BookHeader from '$lib/components/BookHeader.svelte';
 	import PhysicalOwnershipSection from '$lib/components/PhysicalOwnershipSection.svelte';
 	import PhysicalReadingSessionsSection from '$lib/components/PhysicalReadingSessionsSection.svelte';
@@ -9,6 +10,7 @@
 	import ReadingDatesSection from '$lib/components/ReadingDatesSection.svelte';
 	import SessionLogModal from '$lib/components/SessionLogModal.svelte';
 	import StatTileGrid from '$lib/components/StatTileGrid.svelte';
+	import { auth } from '$lib/stores/auth.svelte';
 
 	let { data } = $props();
 	let entry = $derived(data.detail.entry);
@@ -108,6 +110,9 @@
 	{#if editingDates}
 		<PhysicalOwnershipSection {entry} />
 		<ReadingDatesSection {entry} bind:editingDates />
+		{#if auth.user?.is_admin && entry.has_paired_audiobook}
+			<AudiobookPairingSection {entry} />
+		{/if}
 	{/if}
 	{#if entry.owns_physical}
 		<PhysicalReadingSessionsSection bind:this={physicalSectionRef} {entry} />

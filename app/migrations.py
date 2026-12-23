@@ -559,6 +559,13 @@ def _m009_daily_reading_by_edition(db_connection: sqlite3.Connection) -> None:
         db_connection.execute(f"ALTER TABLE daily_reading ADD COLUMN {source}_seconds INTEGER NOT NULL DEFAULT 0")
 
 
+def _m010_cover_versions(db_connection: sqlite3.Connection) -> None:
+    # Grimmory's coverUpdatedOn, on the catalog and on the book whose cover file it produced; a
+    # difference re-downloads the cover. NULL on every book refreshes all covers once.
+    db_connection.execute("ALTER TABLE library_catalog ADD COLUMN cover_updated_on TEXT")
+    db_connection.execute("ALTER TABLE books ADD COLUMN cover_updated_on TEXT")
+
+
 # Append-only: MIGRATIONS[n - 1] upgrades a database from version n - 1 to n.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m001_baseline,
@@ -570,6 +577,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _m007_pace_window,
     _m008_drop_audiobook_snapshots,
     _m009_daily_reading_by_edition,
+    _m010_cover_versions,
 ]
 LATEST_VERSION = len(MIGRATIONS)
 

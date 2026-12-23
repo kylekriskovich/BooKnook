@@ -57,6 +57,7 @@ from app.models import (
     replace_daily_reading,
     replace_library_catalog,
     set_book_cover_url,
+    cover_versions,
     set_book_format,
     set_book_grimmory_id,
     set_book_page_count,
@@ -157,6 +158,7 @@ def _book_to_catalog_entry(book: dict) -> LibraryCatalogEntry:
         published_date=metadata.get("publishedDate"),
         grimmory_id=book.get("id"),
         format=(book.get("primaryFile") or {}).get("bookType"),
+        cover_updated_on=metadata.get("coverUpdatedOn"),
     )
 
 # Function Name: _create_book_from_catalog_entry
@@ -214,13 +216,17 @@ def fetch_catalog(db_connection) -> list[LibraryCatalogEntry]:
 def _apply_catalog_matches_to_local_books(
     db_connection, base_url: str, access_token: str, catalog: list[LibraryCatalogEntry]
 ) -> None:
+    versions = cover_versions(db_connection)
     for book in list_books(db_connection):
         match = resolve_catalog_match(book, catalog)
         if match is None or match.grimmory_id is None:
             continue
         set_book_grimmory_id(db_connection, book.id, match.grimmory_id)
-        if not _has_local_cover(book.cover_url):
-            _maybe_download_cover(db_connection, base_url, access_token, book.id, match.grimmory_id)
+        stale = match.cover_updated_on is not None and versions.get(book.id) != match.cover_updated_on
+        if not _has_local_cover(book.cover_url) or stale:
+            _maybe_download_cover(
+                db_connection, base_url, access_token, book.id, match.grimmory_id, match.cover_updated_on
+            )
 
 # Function Name: _normalize_isbn
 # Description: Normalizes an ISBN for comparison (strips hyphens, lowercases).
@@ -646,9 +652,11 @@ def _push_paired_edition_finished(
 # - access_token (str): Access token to authenticate the request.
 # - book_id (int): Local TBR book id.
 # - grimmory_book_id: Grimmory's own id for the book, or None.
+# - cover_updated_on (Optional[str]): Grimmory's coverUpdatedOn for that cover, stored with it.
 # Returns: None
 def _maybe_download_cover(
-    db_connection, base_url: str, access_token: str, book_id: int, grimmory_book_id
+    db_connection, base_url: str, access_token: str, book_id: int, grimmory_book_id,
+    cover_updated_on: Optional[str] = None,
 ) -> None:
     if grimmory_book_id is None:
         return
@@ -661,7 +669,10 @@ def _maybe_download_cover(
     path = os.path.join(covers_dir(), f"{book_id}.{ext}")
     with open(path, "wb") as cover_file:
         cover_file.write(content)
-    set_book_cover_url(db_connection, book_id, f"/covers/{book_id}.{ext}")
+    # The version query makes browsers fetch a replaced cover instead of their cached copy.
+    version = "".join(ch for ch in cover_updated_on if ch.isdigit()) if cover_updated_on else ""
+    cover_url = f"/covers/{book_id}.{ext}" + (f"?v={version}" if version else "")
+    set_book_cover_url(db_connection, book_id, cover_url, cover_updated_on)
 
 # Function Name: download_cover_for_book
 # Description: Logs in with the read-only service account and downloads one book's cover -
